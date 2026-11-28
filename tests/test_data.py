@@ -103,3 +103,8 @@ def test_batch_checks_reject_a_truncated_export():
         check_batch(week.head(10))
     with pytest.raises(BatchError, match="too empty"):
         check_batch(week.assign(support_calls=None))
+
+
+def test_contract_accepts_any_seed_in_customer_ids():
+    # IDs are "C{seed:03d}-{i:06d}": a 4-digit seed (e.g. 2025) is a valid export.
+    RAW_SCHEMA.validate(clean(generate_customers(200, seed=2025)), lazy=True)
