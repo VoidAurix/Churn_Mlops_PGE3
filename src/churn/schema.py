@@ -33,7 +33,7 @@ def _total_charges_consistent(df: pd.DataFrame) -> pd.Series:
 
 
 _COLUMNS = {
-    "customer_id": pa.Column(str, pa.Check.str_matches(r"^C\d{3}-\d{6}$"), unique=True),
+    "customer_id": pa.Column(str, pa.Check.str_matches(r"^C\d{3,}-\d{6}$"), unique=True),
     "tenure_months": pa.Column(int, pa.Check.in_range(0, 72)),
     "monthly_charges": pa.Column(float, pa.Check.in_range(0, 500)),
     "total_charges": pa.Column(float, pa.Check.ge(0), nullable=True),
