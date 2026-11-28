@@ -1,0 +1,15 @@
+# Python caches and build output
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# Generated artefacts: rebuilt by `make data train`, never committed.
+# Lab 1.4 removes the data/ line (DVC versions the data).
+data/
+# Lab 2.1 removes the models/ line (the model registry stores models).
+models/
