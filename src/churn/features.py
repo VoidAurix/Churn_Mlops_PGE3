@@ -41,9 +41,7 @@ class RatioFeatures(BaseEstimator, TransformerMixin):
         X = X.copy()
         # New customers have no bill yet: their total is tenure x monthly price,
         # a per-row rule instead of Kevin's global mean computed on the whole file.
-        X["total_charges"] = X["total_charges"].fillna(
-            X["tenure_months"] * X["monthly_charges"]
-        )
+        X["total_charges"] = X["total_charges"].fillna(X["tenure_months"] * X["monthly_charges"])
         tenure = X["tenure_months"].clip(lower=1)  # avoid dividing by 0
         X["avg_monthly_spend"] = X["total_charges"] / tenure
         X["calls_per_year"] = X["support_calls"] / (tenure / 12)
@@ -68,9 +66,7 @@ def build_model(train_params: dict, seed: int):
             **train_params["logistic_regression"], max_iter=1000, random_state=seed
         )
     if name == "random_forest":
-        return RandomForestClassifier(
-            **train_params["random_forest"], random_state=seed, n_jobs=-1
-        )
+        return RandomForestClassifier(**train_params["random_forest"], random_state=seed, n_jobs=-1)
     raise ValueError(f"Unknown model {name!r}: use random_forest or logistic_regression")
 
 

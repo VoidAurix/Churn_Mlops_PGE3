@@ -1,6 +1,6 @@
 """Clean the raw export and split it into train and test sets.
 
-    python -m churn.prepare
+python -m churn.prepare
 """
 
 from __future__ import annotations

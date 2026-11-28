@@ -1,6 +1,6 @@
 """Train the churn pipeline and evaluate it on the held-out test set.
 
-    python -m churn.train
+python -m churn.train
 """
 
 from __future__ import annotations
