@@ -12,6 +12,7 @@ from sklearn.model_selection import train_test_split
 
 from churn.config import load_params
 from churn.features import ID_COLUMN, TARGET
+from churn.schema import RAW_SCHEMA
 
 
 def clean(df: pd.DataFrame) -> pd.DataFrame:
@@ -27,7 +28,10 @@ def split(df: pd.DataFrame, test_size: float, seed: int) -> tuple[pd.DataFrame, 
 def main() -> None:
     params = load_params()
     raw = pd.read_csv(params["data"]["raw_path"])
-    train, test = split(clean(raw), params["data"]["test_size"], params["seed"])
+    # Fail fast: the contract is checked on the cleaned data, before anything is trained.
+    # lazy=True collects every failure into one report instead of stopping at the first.
+    df = RAW_SCHEMA.validate(clean(raw), lazy=True)
+    train, test = split(df, params["data"]["test_size"], params["seed"])
 
     out = Path(params["data"]["processed_dir"])
     out.mkdir(parents=True, exist_ok=True)
