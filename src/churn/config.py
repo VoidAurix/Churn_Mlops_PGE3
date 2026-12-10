@@ -44,11 +44,17 @@ class EvaluateParams(_Strict):
     min_roc_auc: float = Field(ge=0, le=1)
 
 
+class MlflowParams(_Strict):
+    experiment: str
+    model_name: str
+
+
 class Params(_Strict):
     seed: int
     data: DataParams
     train: TrainParams
     evaluate: EvaluateParams
+    mlflow: MlflowParams
 
 
 def load_params(path: Path = PARAMS_FILE) -> dict:

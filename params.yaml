@@ -20,3 +20,7 @@ train:
 evaluate:
   threshold: 0.5         # probability above which the model predicts "churn"
   min_roc_auc: 0.75      # quality gate: the pipeline fails below this score
+
+mlflow:
+  experiment: churn
+  model_name: churn-classifier
