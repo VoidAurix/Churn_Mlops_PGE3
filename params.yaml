@@ -16,3 +16,7 @@ train:
     n_estimators: 200    # number of trees
     max_depth: 8         # maximum depth of each tree (limits overfitting)
     min_samples_leaf: 5  # minimum customers per leaf
+
+evaluate:
+  threshold: 0.5         # probability above which the model predicts "churn"
+  min_roc_auc: 0.75      # quality gate: the pipeline fails below this score

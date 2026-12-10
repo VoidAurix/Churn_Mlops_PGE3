@@ -7,9 +7,3 @@ __pycache__/
 *.egg-info/
 build/
 dist/
-
-# Generated artefacts: rebuilt by `make data train`, never committed.
-# Produced by the pipeline (Lab 2.1 removes this line)
-data/processed/
-# Lab 2.1 removes the models/ line (the model registry stores models).
-models/
