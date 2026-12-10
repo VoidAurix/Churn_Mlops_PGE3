@@ -1,4 +1,4 @@
 [core]
     remote = storage
 ['remote "storage"']
-    url = C:/Users/LOQ/mlops/dvc-storage
+    url = ../../../dvc-storage
