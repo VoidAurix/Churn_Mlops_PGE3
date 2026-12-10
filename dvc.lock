@@ -75,8 +75,8 @@ stages:
       size: 4091810
     - path: src/churn/evaluate.py
       hash: md5
-      md5: 82b6d11c9bb1554ea104d12661e0eea6
-      size: 1703
+      md5: caf40791266355e046dae61f4840cc1a
+      size: 1803
     params:
       params.yaml:
         evaluate:
@@ -85,5 +85,5 @@ stages:
     outs:
     - path: reports/metrics.json
       hash: md5
-      md5: 69b0671e4748d46044919001c9a87507
-      size: 111
+      md5: 207c141e01748653bf635cd65a10ebe6
+      size: 104
