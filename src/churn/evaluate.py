@@ -47,7 +47,8 @@ def main() -> None:
     metrics = compute_metrics(model, test, params["evaluate"]["threshold"])
 
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-    (REPORTS_DIR / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n")
+    # newline="\n": same bytes on Windows and Linux, so Git and DVC agree on the hash
+    (REPORTS_DIR / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", newline="\n")
     print("evaluate: " + ", ".join(f"{k}={v}" for k, v in metrics.items()))
 
     gate = params["evaluate"]["min_roc_auc"]
