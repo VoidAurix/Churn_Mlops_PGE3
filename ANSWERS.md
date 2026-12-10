@@ -1,78 +1,64 @@
-# Lab 2.2 – Track, compare and reload with MLflow
+# Lab 2.3 – Tune, test and price the model
 
 ## Setup
-Copied `lab2/lab-2.1` (without `.venv`), `uv sync --extra train`, `uv run pytest` → 27 passed, `dvc status` → up to date.
+Copied `lab2/lab-2.2` (without `.venv`), `uv sync --extra train`, `uv run pytest` → 27 passed, `dvc repro` → up to date, `mlflow.db` exists.
 
-## Step 1 – install MLflow
-`uv add --optional train "mlflow>=3.18"` → `uv run mlflow --version`: `mlflow, version 3.18.1`.
-I also added an `MlflowParams` class to `config.py`, because the strict config rejects unknown sections like the new `mlflow:` one.
+## Step 1 – Optuna (smoke test)
+`uv add --optional train "optuna>=4.0"` (installed optuna 5.1.0). Wrote `src/churn/tune.py`.
+`uv run python -m churn.tune --trials 5`:
+```
+best cv_roc_auc=0.8243 with {'model': 'logistic_regression', 'logistic_regression': {'C': 2.9154431891537547}}
+```
+Same as the page. The parent run `optuna-search` has 5 nested trial runs in the `churn-tuning` experiment.
 
-## Steps 2–4 – tracked training run
-`uv run dvc repro`:
+## Step 2 – full search
+`uv run python -m churn.tune --trials 20`:
 ```
-train: random_forest cv_roc_auc=0.8085 run_id=8ec6784b45044949b95ee3a72061da33
-evaluate: roc_auc=0.8428, f1=0.5463, precision=0.6851, recall=0.4542, accuracy=0.794
+best cv_roc_auc=0.8244 with {'model': 'logistic_regression', 'logistic_regression': {'C': 2.1902312868356515}}
 ```
-Same metrics as Lab 2.1 (tracking only observes, it does not change results). Only the run id is different from the page, which is normal.
+`reports/best_params.yaml`:
+```yaml
+train:
+  logistic_regression:
+    C: 2.1902312868356515
+  model: logistic_regression
+```
+**Q1: How many trials chose each algorithm? Why does TPE pick logistic regression more and more?**
+14 logistic regression, 6 random forest (counted with `mlflow.search_runs` on `churn-tuning`).
+Order: `RF LR RF LR RF RF RF LR LR RF LR LR LR LR LR LR LR LR LR LR`: after trial 10, only LR.
+TPE samples more where good scores were found. LR scores are always higher (best 0.8244, mean 0.8231) than RF (best 0.8108, mean 0.8073), so TPE moves to LR.
 
-`models/metadata.json` (committed):
-```json
-"run_id": "8ec6784b45044949b95ee3a72061da33",
-"model_uri": "models:/m-60a5720d04b44d8c9f32495f21b9deae",
-"cv_roc_auc": 0.8085, "train_rows": 4000, "git_commit": "cc384bb"
-```
-Check with `mlflow.search_runs` (training and test metrics are in ONE run):
-```
- params.model  metrics.cv_roc_auc  metrics.test_roc_auc  metrics.test_f1
-random_forest              0.8085                0.8428           0.5463
-```
+**Q2: Best C ≈ 2.2 vs default C = 1.0 (0.8243). Worth changing?**
+No. The gain is 0.0001, much smaller than the CV noise (std between folds ≈ 0.01). Keep the simple default value. The real finding is that logistic regression beats the forest.
 
-## Step 5 – MLflow UI
-`make mlflow-ui` (= `uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000`), then http://localhost:5000 → **Model training** → experiment **churn**. In a run you can see the params (`model`, `seed`, `n_estimators`...), the metrics (`cv_roc_auc`, `test_*`), the tags (`git_commit`, `mlflow.source.*`), the `train` dataset (digest + schema), and the logged model (`MLmodel` with the signature, `requirements.txt`).
+## Step 3 – model tests
+`tests/test_model.py` (quality gate, baseline, valid probabilities, invariance to customer id, direction for support calls and contract, robustness to missing `total_charges`).
+`uv run pytest tests/test_model.py -v` → `7 passed`.
 
-## Step 6 – compare runs
-The 4 `dvc exp run` commands from the page. All 5 runs (from `mlflow.search_runs`, sorted by CV):
+## Step 4 – catch a bug the metrics would hide
+Removed `"contract"` from `CATEGORICAL_FEATURES`:
 ```
-       params.model C    max_depth min_samples_leaf  cv_roc_auc  test_roc_auc
-logistic_regression 1.0  -         -                 0.8243      0.8571
-logistic_regression 0.1  -         -                 0.8239      0.8569
-      random_forest -    8         5                 0.8085      0.8428
-      random_forest -    4         5                 0.8074      0.8373
-      random_forest -    12        2                 0.7948      0.8341
+FAILED tests/test_model.py::test_model_beats_the_quality_gate - assert 0.7229...
+FAILED tests/test_model.py::test_two_year_contract_lowers_churn_risk - assert...
+2 failed, 5 passed
 ```
-**Q1: Best `cv_roc_auc`, and is it also best on test?** Logistic regression (C=1.0): 0.8243 CV, and it is also the best on test (0.8571). The deep forest (max_depth=12, min_samples_leaf=2) has the lowest CV (0.795): it overfits (it fits its own training data very well but generalises worse).
+**Explanation:** the model no longer sees the contract type, its strongest signal. The quality gate only says "the model got worse" (0.72 < 0.75). The behavioural test says *why*: a two-year contract no longer lowers the risk, so we know contract is missing. Restored the file after.
 
-**Q2: Search bar:** `metrics.cv_roc_auc > 0.82` → only the 2 logistic regressions. `params.model = 'random_forest'` → the 3 forests.
+## Step 5 – slice test
+Added `test_no_large_gap_between_seniors_and_others` (ROC AUC gap between seniors and others must be under 0.10).
+On the fixture: seniors (154 customers) 0.8077, others 0.8177 → gap ≈ −0.01, test passes.
+The senior slice is small (~150 customers), so its AUC is noisy. For small slices we should look at confidence intervals (bootstrap), not one number.
 
-**Q3: Same in Python:**
-```python
-runs = mlflow.search_runs(experiment_names=["churn"], filter_string="metrics.cv_roc_auc > 0.82",
-                          order_by=["metrics.cv_roc_auc DESC"])
-```
-```
-                          run_id        params.model params.C  cv_roc_auc  test_roc_auc
-0b82cf2e612a4af09396dbf82211b857 logistic_regression      1.0      0.8243        0.8571
-3fda2d45ab194b1ab3e943868c5dd64a logistic_regression      0.1      0.8239        0.8569
-```
-Best run = the first row (logistic regression, C=1.0).
-
-## Step 7 – load a logged model
-Loaded `models:/m-60a5720d04b44d8c9f32495f21b9deae` with `mlflow.sklearn.load_model`:
-```
-[0.434 0.144 0.385 0.759 0.213]
-```
-Same as the page and as `models/model.joblib`. Added the `mlflow-ui` target to the Makefile.
-
-## Notes
-- The page's commit order is kept: "Track training runs with MLflow" (Step 4) then "Add the mlflow-ui target" (Step 7). The Step 4 commit had to happen before Step 6, because `git restore .` between experiments would otherwise delete the uncommitted code.
-- For `dvc exp run` I set `MLFLOW_TRACKING_URI` to an absolute `sqlite:///.../mlflow.db` path, as the page's warning says.
-- `mlflow.db` is git-ignored, so the runs stay local.
+Added the `tune` target to the Makefile. `uv run pytest` → `35 passed`.
 
 ## Advanced steps (skipped)
-- **Step 8:** add matplotlib, then log a ROC curve figure and the 50 worst errors as a table to the current run.
-- **Step 9:** a `leaderboard.py` scratch script that groups finished runs by `params.model` (count, max, mean of `cv_roc_auc`).
+- **Step 2 extra (nested CV):** `nested.py` with GridSearchCV inside cross_val_score; the page expects `nested ROC AUC: 0.8235 +/- 0.015`, a fair estimate of the tuned model.
+- **Step 6:** print the logistic regression coefficients (two-year contract −1.13, tenure −1.00, month-to-month +1.24) to see the direction behind each directional test.
+- **Step 7:** equal-opportunity test: recall gap between senior and non-senior churners < 0.10.
+- **Step 8:** `business.py`: calibration (Brier, ECE), profit curve and a call list limited by the team's capacity, written to `reports/business.json`.
+- **Step 9:** `explain.py`: permutation importance (global) + SHAP for one customer.
 
 ## Checkpoint
-- [x] `dvc repro` creates a run with params, CV + test metrics, dataset and model
-- [x] `models/metadata.json` holds the run id and model URI, and is committed
-- [x] 5 runs; the best is the logistic regression (best CV, and also best test)
+- [x] `churn-tuning` has a parent run `optuna-search` with 20 nested trials
+- [x] `reports/best_params.yaml` exists (git-ignored, like all reports except `metrics.json`)
+- [x] `uv run pytest` passes with the model tests and my slice test
