@@ -5,13 +5,16 @@ description = "Customer churn prediction: Kevin's notebook rebuilt as a reproduc
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 dependencies = [
+    "fastapi>=0.115",
     "joblib>=1.4",
     "numpy>=1.26",
     "pandas>=2.2",
     "pandera>=0.24",
+    "prometheus-client>=0.20",
     "pydantic>=2.7",
     "pyyaml>=6.0",
     "scikit-learn>=1.5",
+    "uvicorn>=0.30",
 ]
 
 [project.optional-dependencies]

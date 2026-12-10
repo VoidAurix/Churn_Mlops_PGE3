@@ -1,11 +1,12 @@
 # Entry points of the project. Run `make help` to list them.
 # Recipe lines MUST start with a TAB, not spaces.
-.PHONY: help install data pipeline mlflow-ui tune register promote export test lint format
+.PHONY: help install data pipeline serve mlflow-ui tune register promote export test lint format
 
 help:
 	@echo "make install  - create .venv and install the locked dependencies (uv sync --extra train)"
 	@echo "make data     - generate data/raw/customers.csv (5000 customers, seed 42)"
 	@echo "make pipeline - run the DVC pipeline (prepare, train, evaluate) and show the metrics"
+	@echo "make serve    - run the API locally on http://localhost:8000/docs"
 	@echo "make mlflow-ui - open the MLflow UI on http://localhost:5000"
 	@echo "make tune     - hyperparameter search with Optuna (20 trials)"
 	@echo "make register - register the last trained model as @challenger"
@@ -25,6 +26,10 @@ data:
 pipeline: ## Run the DVC pipeline: prepare, train and evaluate
 	uv run dvc repro
 	uv run dvc metrics show
+
+serve: ## Run the API locally with auto-reload on http://localhost:8000/docs
+	MODEL_PATH=models/champion/model.joblib PREDICTION_LOG=logs/predictions.jsonl \
+	uv run uvicorn churn.api:app --reload --port 8000
 
 mlflow-ui: ## Open the MLflow UI on http://localhost:5000
 	uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
