@@ -1,6 +1,6 @@
 # Entry points of the project. Run `make help` to list them.
 # Recipe lines MUST start with a TAB, not spaces.
-.PHONY: help install data pipeline mlflow-ui tune test lint format
+.PHONY: help install data pipeline mlflow-ui tune register promote export test lint format
 
 help:
 	@echo "make install  - create .venv and install the locked dependencies (uv sync --extra train)"
@@ -8,6 +8,9 @@ help:
 	@echo "make pipeline - run the DVC pipeline (prepare, train, evaluate) and show the metrics"
 	@echo "make mlflow-ui - open the MLflow UI on http://localhost:5000"
 	@echo "make tune     - hyperparameter search with Optuna (20 trials)"
+	@echo "make register - register the last trained model as @challenger"
+	@echo "make promote  - promote @challenger to @champion if it is better"
+	@echo "make export   - export @champion to models/champion"
 	@echo "make test     - run the test suite"
 	@echo "make lint     - check style and formatting (ruff)"
 	@echo "make format   - fix style and formatting (ruff)"
@@ -28,6 +31,17 @@ mlflow-ui: ## Open the MLflow UI on http://localhost:5000
 
 tune: ## Hyperparameter search with Optuna (20 trials)
 	uv run python -m churn.tune --trials 20
+
+# The life of a model: register (challenger), promote (champion), export (serving).
+register: ## Register the last trained model as @challenger
+	uv run python -m churn.registry register
+
+promote: ## Promote @challenger to @champion if it is better
+	uv run python -m churn.registry promote
+
+export: ## Export @champion to models/champion for the serving image
+	# models/champion/ is git-ignored: the serving image is built from it
+	uv run python -m churn.registry export --alias champion --out models/champion
 
 test: ## Run the test suite
 	uv run pytest

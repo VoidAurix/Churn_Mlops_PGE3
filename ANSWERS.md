@@ -1,64 +1,81 @@
-# Lab 2.3 – Tune, test and price the model
+# Lab 2.4 – Register, promote with evidence, roll back
 
 ## Setup
-Copied `lab2/lab-2.2` (without `.venv`), `uv sync --extra train`, `uv run pytest` → 27 passed, `dvc repro` → up to date, `mlflow.db` exists.
+Copied `lab2/lab-2.3` (without `.venv`, with `mlflow.db`), `uv sync --extra train`. Starting check: `uv run pytest` → 35 passed, `reports/best_params.yaml` exists (logistic regression).
 
-## Step 1 – Optuna (smoke test)
-`uv add --optional train "optuna>=4.0"` (installed optuna 5.1.0). Wrote `src/churn/tune.py`.
-`uv run python -m churn.tune --trials 5`:
+## Step 1 – registry code
+Wrote `src/churn/stats.py` (paired bootstrap), `src/churn/registry.py` (register / promote / export / alias), 3 Makefile targets, and 2 `.gitignore` entries (`models/champion/`, `data/production/`).
 ```
-best cv_roc_auc=0.8243 with {'model': 'logistic_regression', 'logistic_regression': {'C': 2.9154431891537547}}
+usage: registry.py [-h] {register,promote,export,alias} ...
+
+Model registry operations
 ```
-Same as the page. The parent run `optuna-search` has 5 nested trial runs in the `churn-tuning` experiment.
 
-## Step 2 – full search
-`uv run python -m churn.tune --trials 20`:
+## Step 2 – first champion (random forest)
 ```
-best cv_roc_auc=0.8244 with {'model': 'logistic_regression', 'logistic_regression': {'C': 2.1902312868356515}}
+registered churn-classifier version 1 as @challenger
+no champion yet: version 1 becomes @champion
 ```
-`reports/best_params.yaml`:
-```yaml
-train:
-  logistic_regression:
-    C: 2.1902312868356515
-  model: logistic_regression
+
+## Step 3 – challenger (logistic regression)
+`params.yaml`: `model: logistic_regression    # was: random_forest`, then `dvc repro`:
 ```
-**Q1: How many trials chose each algorithm? Why does TPE pick logistic regression more and more?**
-14 logistic regression, 6 random forest (counted with `mlflow.search_runs` on `churn-tuning`).
-Order: `RF LR RF LR RF RF RF LR LR RF LR LR LR LR LR LR LR LR LR LR`: after trial 10, only LR.
-TPE samples more where good scores were found. LR scores are always higher (best 0.8244, mean 0.8231) than RF (best 0.8108, mean 0.8073), so TPE moves to LR.
-
-**Q2: Best C ≈ 2.2 vs default C = 1.0 (0.8243). Worth changing?**
-No. The gain is 0.0001, much smaller than the CV noise (std between folds ≈ 0.01). Keep the simple default value. The real finding is that logistic regression beats the forest.
-
-## Step 3 – model tests
-`tests/test_model.py` (quality gate, baseline, valid probabilities, invariance to customer id, direction for support calls and contract, robustness to missing `total_charges`).
-`uv run pytest tests/test_model.py -v` → `7 passed`.
-
-## Step 4 – catch a bug the metrics would hide
-Removed `"contract"` from `CATEGORICAL_FEATURES`:
+train: logistic_regression cv_roc_auc=0.8243 run_id=744563d55d1843988221f8fe69a8bb25
+reports\metrics.json  roc_auc    0.8428  0.8571       0.0143
+reports\metrics.json  f1         0.5463  0.5983       0.052
+registered churn-classifier version 2 as @challenger
+on data\processed\test.csv: champion v1 roc_auc=0.8428, challenger v2 roc_auc=0.8571
+PROMOTED: version 2 is now @champion
 ```
-FAILED tests/test_model.py::test_model_beats_the_quality_gate - assert 0.7229...
-FAILED tests/test_model.py::test_two_year_contract_lowers_churn_risk - assert...
-2 failed, 5 passed
+After the promotion I added the tags `promoted_by` and `evidence` (the bootstrap CI) to version 2, as the page suggests.
+
+**Ex 3.1: run `make promote` again. What happens?** `version 2 is already @champion: nothing to do`. Champion and challenger are the same version, so promotion is idempotent (running it twice changes nothing).
+
+**Ex 3.2: `promote --min-delta 0.02`?** Same message, because both aliases point to v2. With two different versions, the challenger would need +0.02 ROC AUC to win. Here v2 has only +0.0143, so it would be KEPT. A margin stops us from replacing a model because of noise.
+
+## Step 4 – rollback
 ```
-**Explanation:** the model no longer sees the contract type, its strongest signal. The quality gate only says "the model got worse" (0.72 < 0.75). The behavioural test says *why*: a two-year contract no longer lowers the risk, so we know contract is missing. Restored the file after.
+@champion now points to version 1 (was version 2)
+champion is version 1
+@champion now points to version 2 (was version 1)
+```
+Rollback is one command: moving the alias. No retraining and no new build of the model.
 
-## Step 5 – slice test
-Added `test_no_large_gap_between_seniors_and_others` (ROC AUC gap between seniors and others must be under 0.10).
-On the fixture: seniors (154 customers) 0.8077, others 0.8177 → gap ≈ −0.01, test passes.
-The senior slice is small (~150 customers), so its AUC is noisy. For small slices we should look at confidence intervals (bootstrap), not one number.
+## Step 5 – export
+```
+exported churn-classifier v2 (@champion) to models\champion
+```
+`models/champion/` has `model.joblib` and `metadata.json` (version 2, run `744563d5…`, tags test_roc_auc 0.8571, git_commit 201af04). The folder is git-ignored.
 
-Added the `tune` target to the Makefile. `uv run pytest` → `35 passed`.
+## Step 6 – model card
+See `MODEL_CARD.md` (v2: details, intended use, out-of-scope uses, data, metrics overall and per slice, limitations, ethics, owners). Metrics are copied from `reports/metrics.json`, MLflow and a slice computation on the test set (seniors 0.844 vs others 0.859).
 
-## Advanced steps (skipped)
-- **Step 2 extra (nested CV):** `nested.py` with GridSearchCV inside cross_val_score; the page expects `nested ROC AUC: 0.8235 +/- 0.015`, a fair estimate of the tuned model.
-- **Step 6:** print the logistic regression coefficients (two-year contract −1.13, tenure −1.00, month-to-month +1.24) to see the direction behind each directional test.
-- **Step 7:** equal-opportunity test: recall gap between senior and non-senior churners < 0.10.
-- **Step 8:** `business.py`: calibration (Brier, ECE), profit curve and a call list limited by the team's capacity, written to `reports/business.json`.
-- **Step 9:** `explain.py`: permutation importance (global) + SHAP for one customer.
+## Step 7 (advanced) – promotion with the bootstrap rule
+v1 set back to champion, v2 as challenger:
+```
+on data\production\labeled_7.csv: champion v1 roc_auc=0.8452, challenger v2 roc_auc=0.8458
+bootstrap: difference +0.0006, 95 % interval [-0.0123, +0.0130], P(challenger better) = 0.519
+KEPT: champion stays version 1
+on data\processed\test.csv: champion v1 roc_auc=0.8428, challenger v2 roc_auc=0.8571
+bootstrap: difference +0.0143, 95 % interval [+0.0057, +0.0231], P(challenger better) = 0.999
+PROMOTED: version 2 is now @champion
+```
+Same as the page. On 600 production customers the interval contains 0, so we can't tell the models apart → KEPT. On the 1 000 test customers the gain is small but the whole interval is above 0 → PROMOTED. The rule is: the lower bound of the CI must be above `--min-delta`. The seed is fixed (0), so the decision is reproducible.
+
+**Ex 9.1: RF vs LR on precision at 60 calls (test set):**
+```
+{'difference': -0.0333, 'ci_low': -0.1, 'ci_high': 0.05, 'prob_b_better': 0.243}
+```
+LR finds about 2 fewer churners out of 60 (−0.033), but the interval [−0.10, +0.05] contains 0. On the metric the business cares about (capacity = 60 calls), the data can't separate the two models. Better ROC AUC does not mean better at the top 60. The metric must be agreed with the business owner *before* looking at results. (The scratch script `compare_at_capacity.py` was deleted, not committed.)
+
+## Final state
+- Registry: `churn-classifier` v1 (random forest, tag `replaced_by=2`) and v2 (logistic regression, **@champion**, @challenger).
+- `params.yaml` now trains the logistic regression; `dvc.lock`, `reports/metrics.json` and `models/metadata.json` updated.
+- Commits: the page has 3 commits (2 in Step 3, 1 in Step 6). As asked, I made one commit at the end, with the Step 6 message. Because of that, the `git_commit` tag on v2 is `201af04` (the Lab 2.3 commit), not a Step 3 commit.
 
 ## Checkpoint
-- [x] `churn-tuning` has a parent run `optuna-search` with 20 nested trials
-- [x] `reports/best_params.yaml` exists (git-ignored, like all reports except `metrics.json`)
-- [x] `uv run pytest` passes with the model tests and my slice test
+- [x] 2 versions, @champion = v2
+- [x] `promote` compares both on the same data and prints its decision
+- [x] rolled back and forward with one command
+- [x] `models/champion/model.joblib` + `metadata.json` exported, not committed
+- [x] `MODEL_CARD.md` committed

@@ -9,7 +9,7 @@ data:
   test_size: 0.2                     # fraction of customers held out for evaluation (0-1)
 
 train:
-  model: random_forest   # random_forest or logistic_regression
+  model: logistic_regression    # was: random_forest
   logistic_regression:
     C: 1.0               # inverse regularisation strength (smaller = stronger)
   random_forest:
