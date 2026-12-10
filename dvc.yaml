@@ -38,3 +38,8 @@ stages:
     metrics:
       - reports/metrics.json:
           cache: false  # kept in Git so metrics can be compared between commits
+    plots:
+      - reports/roc.csv:
+          cache: false
+          x: fpr
+          y: tpr

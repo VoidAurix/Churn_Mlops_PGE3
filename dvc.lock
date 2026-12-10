@@ -75,8 +75,8 @@ stages:
       size: 4091810
     - path: src/churn/evaluate.py
       hash: md5
-      md5: caf40791266355e046dae61f4840cc1a
-      size: 1803
+      md5: e68b7d1900cffd20339a5ec99dd9e146
+      size: 2101
     params:
       params.yaml:
         evaluate:
@@ -87,3 +87,7 @@ stages:
       hash: md5
       md5: 207c141e01748653bf635cd65a10ebe6
       size: 104
+    - path: reports/roc.csv
+      hash: md5
+      md5: 21cf85891790446c3546f06e2c8991bb
+      size: 3876

@@ -19,6 +19,7 @@ from sklearn.metrics import (
     precision_score,
     recall_score,
     roc_auc_score,
+    roc_curve,
 )
 
 from churn.config import load_params
@@ -49,6 +50,11 @@ def main() -> None:
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     # newline="\n": same bytes on Windows and Linux, so Git and DVC agree on the hash
     (REPORTS_DIR / "metrics.json").write_text(json.dumps(metrics, indent=2) + "\n", newline="\n")
+    # ROC curve for "dvc plots": one row per threshold
+    X, y = split_xy(test)
+    fpr, tpr, _ = roc_curve(y, model.predict_proba(X)[:, 1])
+    roc = pd.DataFrame({"fpr": fpr.round(4), "tpr": tpr.round(4)})
+    roc.to_csv(REPORTS_DIR / "roc.csv", index=False, lineterminator="\n")
     print("evaluate: " + ", ".join(f"{k}={v}" for k, v in metrics.items()))
 
     gate = params["evaluate"]["min_roc_auc"]
