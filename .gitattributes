@@ -1,0 +1,4 @@
+# Keep LF line endings on every OS: DVC hashes file bytes, so CRLF on Windows
+# would make stages look changed after a git checkout.
+* text=auto eol=lf
+*.joblib binary
