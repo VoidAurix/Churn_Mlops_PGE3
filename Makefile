@@ -1,11 +1,12 @@
 # Entry points of the project. Run `make help` to list them.
 # Recipe lines MUST start with a TAB, not spaces.
-.PHONY: help install data pipeline test lint format
+.PHONY: help install data pipeline mlflow-ui test lint format
 
 help:
 	@echo "make install  - create .venv and install the locked dependencies (uv sync --extra train)"
 	@echo "make data     - generate data/raw/customers.csv (5000 customers, seed 42)"
 	@echo "make pipeline - run the DVC pipeline (prepare, train, evaluate) and show the metrics"
+	@echo "make mlflow-ui - open the MLflow UI on http://localhost:5000"
 	@echo "make test     - run the test suite"
 	@echo "make lint     - check style and formatting (ruff)"
 	@echo "make format   - fix style and formatting (ruff)"
@@ -20,6 +21,9 @@ data:
 pipeline: ## Run the DVC pipeline: prepare, train and evaluate
 	uv run dvc repro
 	uv run dvc metrics show
+
+mlflow-ui: ## Open the MLflow UI on http://localhost:5000
+	uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
 
 test: ## Run the test suite
 	uv run pytest

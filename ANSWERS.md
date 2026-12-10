@@ -1,93 +1,78 @@
-# Lab 2.1 – A cached DAG with a quality gate
+# Lab 2.2 – Track, compare and reload with MLflow
 
 ## Setup
-- Copied `lab1/lab-1.4` (without `.venv`), ran `uv sync --extra train`, `uv run pytest` → 27 passed, `uv run dvc status` → up to date.
-- Changed the DVC remote to `MLopS/dvc-storage` (relative path, stored in `.dvc/config` as `../../../dvc-storage`) and pushed.
+Copied `lab2/lab-2.1` (without `.venv`), `uv sync --extra train`, `uv run pytest` → 27 passed, `dvc status` → up to date.
 
-## Step 2 – train / evaluate split
-```
-prepare: 5025 raw rows, train 4000, test 1000
-train: random_forest cv_roc_auc=0.8085
-```
-Same as the page. CV AUC (0.8085) is lower than the test AUC (0.8428) because 5-fold CV on 4000 rows is more pessimistic and more stable than one split of 1000 rows.
+## Step 1 – install MLflow
+`uv add --optional train "mlflow>=3.18"` → `uv run mlflow --version`: `mlflow, version 3.18.1`.
+I also added an `MlflowParams` class to `config.py`, because the strict config rejects unknown sections like the new `mlflow:` one.
 
-I also had to add an `EvaluateParams` class to `config.py`, because the config is strict (`extra="forbid"`) and rejected the new `evaluate:` section.
-
-## Step 3 – the pipeline
+## Steps 2–4 – tracked training run
 `uv run dvc repro`:
 ```
-prepare: 5025 raw rows, train 4000, test 1000
-train: random_forest cv_roc_auc=0.8085
+train: random_forest cv_roc_auc=0.8085 run_id=8ec6784b45044949b95ee3a72061da33
 evaluate: roc_auc=0.8428, f1=0.5463, precision=0.6851, recall=0.4542, accuracy=0.794
 ```
-The second `dvc repro` prints `Data and pipelines are up to date.`
+Same metrics as Lab 2.1 (tracking only observes, it does not change results). Only the run id is different from the page, which is normal.
 
-`uv run dvc metrics show`:
+`models/metadata.json` (committed):
+```json
+"run_id": "8ec6784b45044949b95ee3a72061da33",
+"model_uri": "models:/m-60a5720d04b44d8c9f32495f21b9deae",
+"cv_roc_auc": 0.8085, "train_rows": 4000, "git_commit": "cc384bb"
 ```
-Path                  accuracy    f1      precision    recall    roc_auc
-reports\metrics.json  0.794       0.5463  0.6851       0.4542    0.8428
+Check with `mlflow.search_runs` (training and test metrics are in ONE run):
 ```
-
-**Windows problem I hit:** after `git restore .`, Git rewrote the `.py` files with CRLF, so DVC saw new hashes and re-ran `train` for no reason. Fix: a `.gitattributes` with `* text=auto eol=lf`, and `evaluate.py` writes `metrics.json` with `newline="\n"`. After that, all results match the page.
-
-## Step 4 – Exercise: which stages re-run?
-| Change | My prediction | Real result |
-|---|---|---|
-| `evaluate.threshold: 0.4` | only evaluate | only evaluate: `roc_auc=0.8428, f1=0.6105, precision=0.6245, recall=0.5971, accuracy=0.792` (more recall, less precision) |
-| `max_depth: 10` | train + evaluate | train + evaluate: `cv_roc_auc=0.8057`, `roc_auc=0.8418` |
-| comment in `schema.py` | prepare only, then the rest skipped | prepare re-ran (or came from the run cache), its outputs had the same hash, so train and evaluate were skipped |
-| comment in `README.md` | nothing | `Data and pipelines are up to date.` (README is not a dependency) |
-
-`dvc params diff` / `dvc metrics diff` after change 2:
-```
-params.yaml  train.random_forest.max_depth  8       10
-reports\metrics.json  roc_auc    0.8428  0.8418       -0.001
-reports\metrics.json  precision  0.6851  0.6703       -0.0148
-```
-Note: when I repeat a change, DVC says `Stage 'x' is cached - skipping run, checking out outputs`: the run cache already has that result.
-
-## Step 5 – quality gate
-With `min_roc_auc: 0.9`:
-```
-QUALITY GATE FAILED: roc_auc 0.8428 < 0.9
-ERROR: failed to reproduce 'evaluate': failed to run: python -m churn.evaluate, exited with 1
-exit code: 255
-```
-Back at 0.75 → `exit code: 0`. Only evaluate re-runs when the gate changes. `dvc exp run -S evaluate.min_roc_auc=0.9` fails the same way, without editing the file.
-
-## Step 6 – experiments
-```
-| Experiment        | roc_auc | f1     | precision | recall | accuracy | train.model         |
-| master            | 0.8428  | 0.5463 | 0.6851    | 0.4542 | 0.794    | random_forest       |
-| 891cc9a [rf-wide] | 0.8415  | 0.5286 | 0.663     | 0.4396 | 0.786    | random_forest       |
-| 1257021 [rf-deep] | 0.8404  | 0.5486 | 0.6684    | 0.4652 | 0.791    | random_forest       |
-| 6e4f44c [lr]      | 0.8571  | 0.5983 | 0.6976    | 0.5238 | 0.808    | logistic_regression |
-```
-(`lr` cv_roc_auc=0.8243, rf-deep 0.8026, rf-wide 0.8081.) The numbers match the page.
-On Windows, `dvc exp show` crashed with a `charmap` error; `PYTHONIOENCODING=utf-8` + `--md` fixes it.
-
-**Q: Which experiment is best on test ROC AUC?** Logistic regression (0.857 vs 0.843). So we should always try a simple baseline.
-
-**Q: Is it fair to pick the final model by looking at many test scores?** No. If we pick with the test set, the test set becomes part of training (we overfit it), so the score is too optimistic. We should pick with `cv_roc_auc` on the training data and use the test set only once at the end (done in Lab 2.3). `params.yaml` stays on `random_forest` for now.
-
-## Step 7 – Makefile
-`make pipeline` (nothing changed):
-```
-Stage 'prepare' didn't change, skipping
-Stage 'train' didn't change, skipping
-Stage 'evaluate' didn't change, skipping
-Data and pipelines are up to date.
-Path                  accuracy    f1      precision    recall    roc_auc
-reports\metrics.json  0.794       0.5463  0.6851       0.4542    0.8428
+ params.model  metrics.cv_roc_auc  metrics.test_roc_auc  metrics.test_f1
+random_forest              0.8085                0.8428           0.5463
 ```
 
-## Advanced steps
-- **Step 8 (queue), done:** `dvc queue start -j 2` started workers that died at once on Windows (0 active). I ran a worker in the foreground (`dvc exp queue-worker`) instead. Result: depth 6 best `0.8439`, depth 10 `0.8418`, depth 4 worst `0.8373`, same as the page.
-- **Step 9 (matrix), not run:** design exercise only. A `matrix:` stage with `slice: [all, seniors, fiber]` would make 3 stages `evaluate_slice@all/@seniors/@fiber`, each writing `reports/metrics-<slice>.json`. `evaluate.py` would need a `--slice` option.
-- **Step 10 (plots), done on branch `roc-plot`:** added `reports/roc.csv` as a DVC plot, then set max_depth to 4 (`roc_auc=0.8373`) and ran `dvc plots diff roc-plot` → wrote `dvc_plots/index.html`. Back on master; `dvc_plots/` added to `.gitignore`.
+## Step 5 – MLflow UI
+`make mlflow-ui` (= `uv run mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000`), then http://localhost:5000 → **Model training** → experiment **churn**. In a run you can see the params (`model`, `seed`, `n_estimators`...), the metrics (`cv_roc_auc`, `test_*`), the tags (`git_commit`, `mlflow.source.*`), the `train` dataset (digest + schema), and the logged model (`MLmodel` with the signature, `requirements.txt`).
+
+## Step 6 – compare runs
+The 4 `dvc exp run` commands from the page. All 5 runs (from `mlflow.search_runs`, sorted by CV):
+```
+       params.model C    max_depth min_samples_leaf  cv_roc_auc  test_roc_auc
+logistic_regression 1.0  -         -                 0.8243      0.8571
+logistic_regression 0.1  -         -                 0.8239      0.8569
+      random_forest -    8         5                 0.8085      0.8428
+      random_forest -    4         5                 0.8074      0.8373
+      random_forest -    12        2                 0.7948      0.8341
+```
+**Q1: Best `cv_roc_auc`, and is it also best on test?** Logistic regression (C=1.0): 0.8243 CV, and it is also the best on test (0.8571). The deep forest (max_depth=12, min_samples_leaf=2) has the lowest CV (0.795): it overfits (it fits its own training data very well but generalises worse).
+
+**Q2: Search bar:** `metrics.cv_roc_auc > 0.82` → only the 2 logistic regressions. `params.model = 'random_forest'` → the 3 forests.
+
+**Q3: Same in Python:**
+```python
+runs = mlflow.search_runs(experiment_names=["churn"], filter_string="metrics.cv_roc_auc > 0.82",
+                          order_by=["metrics.cv_roc_auc DESC"])
+```
+```
+                          run_id        params.model params.C  cv_roc_auc  test_roc_auc
+0b82cf2e612a4af09396dbf82211b857 logistic_regression      1.0      0.8243        0.8571
+3fda2d45ab194b1ab3e943868c5dd64a logistic_regression      0.1      0.8239        0.8569
+```
+Best run = the first row (logistic regression, C=1.0).
+
+## Step 7 – load a logged model
+Loaded `models:/m-60a5720d04b44d8c9f32495f21b9deae` with `mlflow.sklearn.load_model`:
+```
+[0.434 0.144 0.385 0.759 0.213]
+```
+Same as the page and as `models/model.joblib`. Added the `mlflow-ui` target to the Makefile.
+
+## Notes
+- The page's commit order is kept: "Track training runs with MLflow" (Step 4) then "Add the mlflow-ui target" (Step 7). The Step 4 commit had to happen before Step 6, because `git restore .` between experiments would otherwise delete the uncommitted code.
+- For `dvc exp run` I set `MLFLOW_TRACKING_URI` to an absolute `sqlite:///.../mlflow.db` path, as the page's warning says.
+- `mlflow.db` is git-ignored, so the runs stay local.
+
+## Advanced steps (skipped)
+- **Step 8:** add matplotlib, then log a ROC curve figure and the 50 worst errors as a table to the current run.
+- **Step 9:** a `leaderboard.py` scratch script that groups finished runs by `params.model` (count, max, mean of `cv_roc_auc`).
 
 ## Checkpoint
-- [x] `dvc repro` runs 3 stages, then does nothing the second time
-- [x] `dvc.yaml`, `dvc.lock`, `reports/metrics.json` committed
-- [x] `min_roc_auc` above the score makes the pipeline fail
-- [x] `dvc exp show` lists at least 3 experiments
+- [x] `dvc repro` creates a run with params, CV + test metrics, dataset and model
+- [x] `models/metadata.json` holds the run id and model URI, and is committed
+- [x] 5 runs; the best is the logistic regression (best CV, and also best test)
