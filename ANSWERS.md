@@ -1,81 +1,112 @@
-# Lab 2.4 – Register, promote with evidence, roll back
+# Lab 3.1 – Serve the model with FastAPI
 
 ## Setup
-Copied `lab2/lab-2.3` (without `.venv`, with `mlflow.db`), `uv sync --extra train`. Starting check: `uv run pytest` → 35 passed, `reports/best_params.yaml` exists (logistic regression).
+Copied `lab2/lab-2.4` (without `.venv`, with `mlflow.db` and `models/champion/`), `uv sync --extra train`.
+Starting check: `models/champion/model.joblib` and `metadata.json` exist (v2), `uv run pytest` → 35 passed.
 
-## Step 1 – registry code
-Wrote `src/churn/stats.py` (paired bootstrap), `src/churn/registry.py` (register / promote / export / alias), 3 Makefile targets, and 2 `.gitignore` entries (`models/champion/`, `data/production/`).
-```
-usage: registry.py [-h] {register,promote,export,alias} ...
+## Step 1 – install
+`uv add "fastapi>=0.115" "uvicorn>=0.30" "prometheus-client>=0.20"` → fastapi 0.166.0, uvicorn 0.56.0, prometheus-client 0.26.0 (main dependencies, because the serving container imports them). `httpx` was already a dev dependency.
 
-Model registry operations
-```
+## Step 2 – the API (`src/churn/api.py`)
+**Q1: Where is the model loaded, and how many times?** In `lifespan`, once when the server starts. It is kept in `app.state.model`, never loaded per request.
 
-## Step 2 – first champion (random forest)
-```
-registered churn-classifier version 1 as @challenger
-no champion yet: version 1 becomes @champion
-```
+**Q2: Why `def predict` and not `async def`?** Prediction is CPU work. FastAPI runs `def` endpoints in a thread pool, so the event loop keeps accepting other requests. With `async def`, the computation would block the whole server.
 
-## Step 3 – challenger (logistic regression)
-`params.yaml`: `model: logistic_regression    # was: random_forest`, then `dvc repro`:
+**Q3: The CRM sends `"tenure_month": 5` (typo). What happens?** A 422 with two errors (my real output):
 ```
-train: logistic_regression cv_roc_auc=0.8243 run_id=744563d55d1843988221f8fe69a8bb25
-reports\metrics.json  roc_auc    0.8428  0.8571       0.0143
-reports\metrics.json  f1         0.5463  0.5983       0.052
-registered churn-classifier version 2 as @challenger
-on data\processed\test.csv: champion v1 roc_auc=0.8428, challenger v2 roc_auc=0.8571
-PROMOTED: version 2 is now @champion
+{"type":"missing","loc":["body","customers",0,"tenure_months"],"msg":"Field required", ...}
+{"type":"extra_forbidden","loc":["body","customers",0,"tenure_month"],"msg":"Extra inputs are not permitted","input":5}
 ```
-After the promotion I added the tags `promoted_by` and `evidence` (the bootstrap CI) to version 2, as the page suggests.
+The second error exists because of `extra="forbid"`: a typo fails loudly instead of being ignored.
 
-**Ex 3.1: run `make promote` again. What happens?** `version 2 is already @champion: nothing to do`. Champion and challenger are the same version, so promotion is idempotent (running it twice changes nothing).
+**Q4: Why `create_app()` and not a module-level app?** Tests can build several apps with other models, log files and API keys, each with its own Prometheus registry (counters start at 0). `app = create_app()` at the bottom reads the env vars for production.
 
-**Ex 3.2: `promote --min-delta 0.02`?** Same message, because both aliases point to v2. With two different versions, the challenger would need +0.02 ROC AUC to win. Here v2 has only +0.0143, so it would be KEPT. A margin stops us from replacing a model because of noise.
+## Step 3 – run it
+`MODEL_PATH=models/champion/model.joblib uv run uvicorn churn.api:app --port 8000` → `Uvicorn running on http://127.0.0.1:8000`. `/docs` returns 200.
+```
+GET /health  → {"status":"ok"}
+GET /model   → {"version":2,"model_name":"churn-classifier","alias":"champion","run_id":"744563d55d1843988221f8fe69a8bb25","tags":{"test_roc_auc":"0.8571",...}}
+POST /predict (docs example) → {"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
+POST /predict (loyal two-year customer) → {"customer_id":null,"churn_probability":0.0033,"churn":false}
+```
+0.9495 is the same as the page.
 
-## Step 4 – rollback
-```
-@champion now points to version 1 (was version 2)
-champion is version 1
-@champion now points to version 2 (was version 1)
-```
-Rollback is one command: moving the alias. No retraining and no new build of the model.
+**Exercise – invalid requests (real 422 messages):**
+| Request | `loc` | `msg` |
+|---|---|---|
+| `tenure_months: -3` | `["body","customers",0,"tenure_months"]` | Input should be greater than or equal to 0 |
+| `contract: "weekly"` | `[...,"contract"]` | Input should be 'month-to-month', 'one-year' or 'two-year' |
+| no `support_calls` | `[...,"support_calls"]` | Field required |
+| `customers: []` | `["body","customers"]` | List should have at least 1 item after validation, not 0 |
+| 1 001 customers | `["body","customers"]` | List should have at most 1000 items after validation, not 1001 |
 
-## Step 5 – export
-```
-exported churn-classifier v2 (@champion) to models\champion
-```
-`models/champion/` has `model.joblib` and `metadata.json` (version 2, run `744563d5…`, tags test_roc_auc 0.8571, git_commit 201af04). The folder is git-ignored.
+The category error is the most useful one: it lists the allowed values, so the CRM team can fix it without asking us.
 
-## Step 6 – model card
-See `MODEL_CARD.md` (v2: details, intended use, out-of-scope uses, data, metrics overall and per slice, limitations, ethics, owners). Metrics are copied from `reports/metrics.json`, MLflow and a slice computation on the test set (seniors 0.844 vs others 0.859).
+## Step 4 – tests
+`uv run pytest tests/test_api.py -v` → **15 passed** (12 functions, one parametrised 4 times), same as the page.
 
-## Step 7 (advanced) – promotion with the bootstrap rule
-v1 set back to champion, v2 as challenger:
-```
-on data\production\labeled_7.csv: champion v1 roc_auc=0.8452, challenger v2 roc_auc=0.8458
-bootstrap: difference +0.0006, 95 % interval [-0.0123, +0.0130], P(challenger better) = 0.519
-KEPT: champion stays version 1
-on data\processed\test.csv: champion v1 roc_auc=0.8428, challenger v2 roc_auc=0.8571
-bootstrap: difference +0.0143, 95 % interval [+0.0057, +0.0231], P(challenger better) = 0.999
-PROMOTED: version 2 is now @champion
-```
-Same as the page. On 600 production customers the interval contains 0, so we can't tell the models apart → KEPT. On the 1 000 test customers the gain is small but the whole interval is above 0 → PROMOTED. The rule is: the lower bound of the CI must be above `--min-delta`. The seed is fixed (0), so the decision is reproducible.
+**Q1: Why a small fixture model and not `models/champion/model.joblib`?** The tests must run anywhere (CI), fast and always the same. `models/champion/` is git-ignored, so it does not exist in CI. The tests check the service, not the model quality.
 
-**Ex 9.1: RF vs LR on precision at 60 calls (test set):**
-```
-{'difference': -0.0333, 'ci_low': -0.1, 'ci_high': 0.05, 'prob_b_better': 0.243}
-```
-LR finds about 2 fewer churners out of 60 (−0.033), but the interval [−0.10, +0.05] contains 0. On the metric the business cares about (capacity = 60 calls), the data can't separate the two models. Better ROC AUC does not mean better at the top 60. The metric must be agreed with the business owner *before* looking at results. (The scratch script `compare_at_capacity.py` was deleted, not committed.)
+**Q2 – break it on purpose: `le=72` → `le=100` for `tenure_months`.**
+- With the original tests: **15 passed**. Nothing fails, because no test sends a tenure between 73 and 100. The bug is invisible.
+- Fix: I added `("tenure_months", 80)` to `test_invalid_input_is_rejected`. With the bug still there: `FAILED tests/test_api.py::test_invalid_input_is_rejected[tenure_months-80]`.
+- Restored `le=72` → **16 passed**. The new test case stays in the file.
 
-## Final state
-- Registry: `churn-classifier` v1 (random forest, tag `replaced_by=2`) and v2 (logistic regression, **@champion**, @challenger).
-- `params.yaml` now trains the logistic regression; `dvc.lock`, `reports/metrics.json` and `models/metadata.json` updated.
-- Commits: the page has 3 commits (2 in Step 3, 1 in Step 6). As asked, I made one commit at the end, with the Step 6 message. Because of that, the `git_commit` tag on v2 is `201af04` (the Lab 2.3 commit), not a Step 3 commit.
+**Schemathesis aside** (`uvx schemathesis run http://localhost:8000/openapi.json --max-examples 30`): 90 generated cases, **no 5xx**. It reported 4 findings, all gaps between the code and the OpenAPI docs, not crashes:
+- ST105: `/metrics` returns `text/plain` (Prometheus format), but the docs say `application/json`.
+- ST401 and ST201: `/predict` accepts any or no `X-API-Key`, because `CHURN_API_KEY` was not set in this run (key check off by design; see Step 8).
+- ST103: a body of raw bytes gets a 400 (invalid JSON), which is not in the documented codes (200, 422).
 
-## Checkpoint
-- [x] 2 versions, @champion = v2
-- [x] `promote` compares both on the same data and prints its decision
-- [x] rolled back and forward with one command
-- [x] `models/champion/model.joblib` + `metadata.json` exported, not committed
-- [x] `MODEL_CARD.md` committed
+I left the code as on the page and only recorded these findings.
+
+## Step 5 – batch scoring
+```
+batch: 999 scored (reports\scores.csv), 1 quarantined (reports\quarantine.csv)
+customer_id,churn_probability,model_version
+C021-000516,0.9717,2
+C021-000526,0.9218,2
+C021-000523,0.9129,2
+--- reports/quarantine.csv
+C021-000005,2,58.77,116.05,0,weekly,card,dsl,0,"contract: isin(['month-to-month', 'one-year', 'two-year'])"
+```
+Same as the page (Windows prints `\` in paths).
+
+**Exercise – 300 of 1 000 rows have an empty `support_calls`.** I tested it (rows 0–299 emptied):
+```
+churn.schema.BatchError: columns too empty: {'support_calls': 0.3}
+```
+Nothing was written. `check_batch` refuses a file where a column has more than 5 % missing values. That is correct: quarantining 30 % and calling the other 70 % would look normal, but the file is broken. It must fail loudly and be fixed upstream.
+
+## Step 6 – latency (scratch `latency.py`, deleted afterwards)
+| Customers per request | p50 | p95 | per customer (p50) |
+|---|---|---|---|
+| 1 (200 calls) | 13.6 ms | 16.8 ms | 13.6 ms |
+| 100 (50 calls) | 13.7 ms | 17.4 ms | 0.14 ms |
+| 1 000 (50 calls) | 33.9 ms | 115.1 ms | 0.03 ms |
+
+Difference with the page: the page shows p50 ≈ 6 ms and ≈ 21 ms for 1 000. My laptop on Windows is about 2× slower, but the trend is the same: **batching makes the cost per customer drop a lot** (13.6 ms → 0.03 ms). The `max` of about 2 060 ms is only the first request: on Windows, `localhost` first tries IPv6 (`::1`) and waits ~2 s before falling back to 127.0.0.1.
+
+## Step 7 – wrap up
+`make serve` (Makefile target with `MODEL_PATH` and `PREDICTION_LOG`), `logs/` added to `.gitignore`.
+```
+{"status":"ok"}
+{ "version": 2, "model_name": "churn-classifier", "alias": "champion", "run_id": "744563d55d1843988221f8fe69a8bb25", ...
+```
+One prediction wrote a line to `logs/predictions.jsonl` (timestamp, model_version "2", the inputs, churn_probability 0.9495).
+`uv run pytest` → 51 passed. Commit: `Serve the champion model with a validated FastAPI service`.
+
+## Step 8 (advanced) – trace and protect
+API started with `CHURN_API_KEY=s3cret`:
+```
+401                                  # no key
+HTTP/1.1 200 OK                      # with X-API-Key: s3cret
+x-request-id: crm-7f3a               # our id is echoed back
+```
+Access log (server terminal):
+```
+{"request_id": "6fcccc0245bb4dfba85b164d1b39edc1", "method": "POST", "path": "/predict", "status": 401, "duration_ms": 1.5}
+{"request_id": "crm-7f3a", "method": "POST", "path": "/predict", "status": 200, "duration_ms": 64.7}
+```
+Same as the page (only the durations and the random id differ). I unset the key afterwards so later labs don't get 401.
+
+**Exercise – log the full request body "to debug faster"?** No. The body has customers' personal data (contract, charges, senior status). Putting it in access logs makes many copies in a system that many people can read and that keeps data for a long time. The GDPR does not allow that without a reason and a retention policy. Log only identifiers and metadata (request id, status, duration, model version). The detailed prediction log (Day 4) stays separate, with access control and a retention period.
