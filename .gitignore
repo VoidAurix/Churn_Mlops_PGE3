@@ -10,3 +10,8 @@ dist/
 
 # DVC plot output (Lab 2.1 step 10)
 dvc_plots/
+
+# MLflow (local tracking store)
+mlflow.db
+mlruns/
+mlartifacts/

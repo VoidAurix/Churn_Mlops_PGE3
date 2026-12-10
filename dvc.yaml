@@ -24,8 +24,11 @@ stages:
     params:
       - seed
       - train
+      - mlflow
     outs:
       - models/model.joblib
+      - models/metadata.json:
+          cache: false  # run id and model URI, kept in Git
 
   evaluate:
     cmd: python -m churn.evaluate
