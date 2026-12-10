@@ -1,0 +1,40 @@
+# The training workflow as a DAG. DVC hashes each stage's deps and params:
+# a stage is skipped when nothing changed since dvc.lock.
+# Every file a stage reads must be listed in its deps.
+stages:
+  prepare:
+    cmd: python -m churn.prepare
+    deps:
+      - data/raw/customers.csv
+      - src/churn/prepare.py
+      - src/churn/schema.py
+    params:
+      - seed
+      - data
+    outs:
+      - data/processed/train.csv
+      - data/processed/test.csv
+
+  train:
+    cmd: python -m churn.train
+    deps:
+      - data/processed/train.csv
+      - src/churn/features.py
+      - src/churn/train.py
+    params:
+      - seed
+      - train
+    outs:
+      - models/model.joblib
+
+  evaluate:
+    cmd: python -m churn.evaluate
+    deps:
+      - data/processed/test.csv
+      - models/model.joblib
+      - src/churn/evaluate.py
+    params:
+      - evaluate
+    metrics:
+      - reports/metrics.json:
+          cache: false  # kept in Git so metrics can be compared between commits

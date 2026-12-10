@@ -39,10 +39,16 @@ class TrainParams(_Strict):
     random_forest: RandomForestParams
 
 
+class EvaluateParams(_Strict):
+    threshold: float = Field(gt=0, lt=1)
+    min_roc_auc: float = Field(ge=0, le=1)
+
+
 class Params(_Strict):
     seed: int
     data: DataParams
     train: TrainParams
+    evaluate: EvaluateParams
 
 
 def load_params(path: Path = PARAMS_FILE) -> dict:
