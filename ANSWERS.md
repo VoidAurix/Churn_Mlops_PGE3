@@ -1,112 +1,164 @@
-# Lab 3.1 – Serve the model with FastAPI
+# Lab 3.2 – A small, cached, audited image
 
 ## Setup
-Copied `lab2/lab-2.4` (without `.venv`, with `mlflow.db` and `models/champion/`), `uv sync --extra train`.
-Starting check: `models/champion/model.joblib` and `metadata.json` exist (v2), `uv run pytest` → 35 passed.
+Copied `lab3/lab-3.1` to `lab3/lab-3.2` (with `.git`, `mlflow.db`, `models/champion/`; without `.venv`), then `uv sync --extra train`.
+DVC remote unchanged and still valid (`../../../dvc-storage` → `MLopS\dvc-storage`), `.gitattributes` LF fix kept.
 
-## Step 1 – install
-`uv add "fastapi>=0.115" "uvicorn>=0.30" "prometheus-client>=0.20"` → fastapi 0.166.0, uvicorn 0.56.0, prometheus-client 0.26.0 (main dependencies, because the serving container imports them). `httpx` was already a dev dependency.
+Environment notes (differences from the page):
+- **Shell**: PowerShell 7 (`pwsh`) is not installed on this machine, so the PowerShell commands ran in Windows PowerShell 5.1. Two side effects:
+  - PS 5.1 strips the inner `"` of a single-quoted JSON argument passed to a native exe. The page's inline `curl.exe ... -d '{ "customers": ... }'` therefore returns `{"detail":[{"type":"json_invalid",...,"msg":"JSON decode error",...}]}`. I sent the same body from a file instead (`curl.exe ... --data-binary "@req.json"`). PS 7.3+ passes it unchanged.
+  - Docker writes progress to stderr, which PS 5.1 shows as red `NativeCommandError` records; I redirected build logs to files.
+- **make** (ezwinports) uses `cmd.exe` when started from PowerShell, so `make serve` (POSIX `VAR=value cmd`) runs from Git Bash, as in Lab 3.1. `docker-build` and `docker-run` work in both shells.
+- Docker Desktop 29.10.1 uses the **containerd image store**: `docker images` shows `DISK USAGE` and `CONTENT SIZE` columns, and `docker image inspect --format '{{.Size}}'` returns the unpacked size, not the compressed size (see Step 3).
 
-## Step 2 – the API (`src/churn/api.py`)
-**Q1: Where is the model loaded, and how many times?** In `lifespan`, once when the server starts. It is kept in `app.state.model`, never loaded per request.
+Smoke checks: `docker run --rm hello-world` → `Hello from Docker!`; `ls models/champion/model.joblib` → 4865 bytes.
 
-**Q2: Why `def predict` and not `async def`?** Prediction is CPU work. FastAPI runs `def` endpoints in a thread pool, so the event loop keeps accepting other requests. With `async def`, the computation would block the whole server.
+## Step 1 – `.dockerignore`
+Created as on the page. Build log: `#8 transferring context: 584.40kB 0.1s done`, i.e. a few hundred kB, as the page expects (the `.venv`, `data`, `mlflow.db` and `.git` are not sent).
 
-**Q3: The CRM sends `"tenure_month": 5` (typo). What happens?** A 422 with two errors (my real output):
+## Step 2 – the Dockerfile (two stages, non-root, HEALTHCHECK)
+Created as on the page (`uv` pinned at `ghcr.io/astral-sh/uv:0.10.11`). `README.md` exists (declared as `readme` in `pyproject.toml`).
+
+**Q1: Why is `COPY pyproject.toml uv.lock ./` separated from `COPY src ./src`?** For layer caching. The expensive `uv sync --no-install-project` depends only on those two files. While they are unchanged, its layer is reused, and a code change re-runs only `COPY src` and the fast last `uv sync` (measured in Step 5: 2.6 s instead of about 26 s for the dependencies).
+
+**Q2: What do `--no-dev` and `--no-editable` do?** `--no-dev` skips the `dev` dependency group (pytest, ruff, pre-commit, httpx). Extras such as `train` (dvc, mlflow, optuna) are not requested either. `--no-editable` installs `churn` as a normal package inside `.venv/lib/.../site-packages`, not as a link to `src/`, so the runtime stage needs only the venv.
+
+**Q3: Which project files end up in the final image?** Only the virtual environment (third-party libraries + the `churn` package) and `models/champion/model.joblib` + `metadata.json`. No `src/`, tests, data, `.git` or lock file. Verified in Step 4: `ls -A /app` → `.venv`, `model`.
+
+## Step 3 – build and run
 ```
-{"type":"missing","loc":["body","customers",0,"tenure_months"],"msg":"Field required", ...}
-{"type":"extra_forbidden","loc":["body","customers",0,"tenure_month"],"msg":"Extra inputs are not permitted","input":5}
+docker build --build-arg MODEL_DIR=models/champion -t churn-api:v2 .     → exit 0, 92 s (first build, base images pulled)
+docker images churn-api
+IMAGE          ID             DISK USAGE   CONTENT SIZE
+churn-api:v2   1dbc7df75fa8        684MB          156MB
+docker run --rm -d -p 8000:8000 --name churn churn-api:v2
+docker ps  → churn-api:v2  "uvicorn churn.api:a…"  Up 14 seconds (healthy)  0.0.0.0:8000->8000/tcp  churn
+curl.exe -s localhost:8000/model (first 200 chars)
+{"version":2,"model_name":"churn-classifier","alias":"champion","run_id":"744563d55d1843988221f8fe69a8bb25","tags":{"test_roc_auc":"0.8571","test_f1":"0.5983","test_precision":"0.6976","test_recall":"
 ```
-The second error exists because of `extra="forbid"`: a typo fails loudly instead of being ignored.
+Image size (page → mine):
 
-**Q4: Why `create_app()` and not a module-level app?** Tests can build several apps with other models, log files and API keys, each with its own Prometheus registry (counters start at 0). `app = create_app()` at the bottom reads the env vars for production.
-
-## Step 3 – run it
-`MODEL_PATH=models/champion/model.joblib uv run uvicorn churn.api:app --port 8000` → `Uvicorn running on http://127.0.0.1:8000`. `/docs` returns 200.
-```
-GET /health  → {"status":"ok"}
-GET /model   → {"version":2,"model_name":"churn-classifier","alias":"champion","run_id":"744563d55d1843988221f8fe69a8bb25","tags":{"test_roc_auc":"0.8571",...}}
-POST /predict (docs example) → {"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
-POST /predict (loyal two-year customer) → {"customer_id":null,"churn_probability":0.0033,"churn":false}
-```
-0.9495 is the same as the page.
-
-**Exercise – invalid requests (real 422 messages):**
-| Request | `loc` | `msg` |
+| Measure | Page | Mine |
 |---|---|---|
-| `tenure_months: -3` | `["body","customers",0,"tenure_months"]` | Input should be greater than or equal to 0 |
-| `contract: "weekly"` | `[...,"contract"]` | Input should be 'month-to-month', 'one-year' or 'two-year' |
-| no `support_calls` | `[...,"support_calls"]` | Field required |
-| `customers: []` | `["body","customers"]` | List should have at least 1 item after validation, not 0 |
-| 1 001 customers | `["body","customers"]` | List should have at most 1000 items after validation, not 1001 |
+| `docker images` (disk) | ~690 MB | **684 MB** |
+| `docker image inspect --format '{{.Size}}'` | ~160 MB (compressed) | **683 799 823 (684 MB)**; the compressed size **156 MB** is the `CONTENT SIZE` column of `docker images` |
+| `du -sh /app/.venv` | ~380 MB | **376M** |
 
-The category error is the most useful one: it lists the allowed values, so the CRM team can fix it without asking us.
+The `.Size` difference comes from Docker 29's containerd image store, where `.Size` is the unpacked size; the compressed (push) size is now shown as `CONTENT SIZE`. Both numbers match the page; only the field that holds each one changed.
 
-## Step 4 – tests
-`uv run pytest tests/test_api.py -v` → **15 passed** (12 functions, one parametrised 4 times), same as the page.
-
-**Q1: Why a small fixture model and not `models/champion/model.joblib`?** The tests must run anywhere (CI), fast and always the same. `models/champion/` is git-ignored, so it does not exist in CI. The tests check the service, not the model quality.
-
-**Q2 – break it on purpose: `le=72` → `le=100` for `tenure_months`.**
-- With the original tests: **15 passed**. Nothing fails, because no test sends a tenure between 73 and 100. The bug is invisible.
-- Fix: I added `("tenure_months", 80)` to `test_invalid_input_is_rejected`. With the bug still there: `FAILED tests/test_api.py::test_invalid_input_is_rejected[tenure_months-80]`.
-- Restored `le=72` → **16 passed**. The new test case stays in the file.
-
-**Schemathesis aside** (`uvx schemathesis run http://localhost:8000/openapi.json --max-examples 30`): 90 generated cases, **no 5xx**. It reported 4 findings, all gaps between the code and the OpenAPI docs, not crashes:
-- ST105: `/metrics` returns `text/plain` (Prometheus format), but the docs say `application/json`.
-- ST401 and ST201: `/predict` accepts any or no `X-API-Key`, because `CHURN_API_KEY` was not set in this run (key check off by design; see Step 8).
-- ST103: a body of raw bytes gets a 400 (invalid JSON), which is not in the documented codes (200, 422).
-
-I left the code as on the page and only recorded these findings.
-
-## Step 5 – batch scoring
+Prediction (example customer from Lab 3.1):
 ```
-batch: 999 scored (reports\scores.csv), 1 quarantined (reports\quarantine.csv)
-customer_id,churn_probability,model_version
-C021-000516,0.9717,2
-C021-000526,0.9218,2
-C021-000523,0.9129,2
---- reports/quarantine.csv
-C021-000005,2,58.77,116.05,0,weekly,card,dsl,0,"contract: isin(['month-to-month', 'one-year', 'two-year'])"
+{"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
 ```
-Same as the page (Windows prints `\` in paths).
+Same as Lab 3.1 and the page, to the last digit: 0.9495, `model_version "2"`.
+Bind-mount warning: the project is on drive E:, not in my home folder, but the bind mount works (Step 5 exercise): Docker Desktop with the WSL2 backend shares every drive.
 
-**Exercise – 300 of 1 000 rows have an empty `support_calls`.** I tested it (rows 0–299 emptied):
-```
-churn.schema.BatchError: columns too empty: {'support_calls': 0.3}
-```
-Nothing was written. `check_batch` refuses a file where a column has more than 5 % missing values. That is correct: quarantining 30 % and calling the other 70 % would look normal, but the file is broken. It must fail loudly and be fixed upstream.
+## Step 4 – inspect the container
+| Command | Mine | Proves |
+|---|---|---|
+| `docker exec churn whoami` | `app` | not root (USER 1000) |
+| `docker exec churn ls -A /app` | `.venv`, `model` | no source, tests, data, .git |
+| `docker exec churn python -c "import mlflow"` | `ModuleNotFoundError: No module named 'mlflow'` (exit 1) | training tools stayed out |
+| `docker logs churn` | uvicorn start lines, `{"request_id": "bfa84f9b…", "method": "POST", "path": "/predict", "status": 200, "duration_ms": 24.1}`, `INFO: … "GET /health HTTP/1.1" 200 OK` (healthcheck) | logs go to stdout |
+| `docker history churn-api:v2` | biggest layer `COPY /app/.venv /app/.venv # buildkit  394MB`; model COPY 24.6kB; ENV/USER/EXPOSE/HEALTHCHECK/CMD 0B; base image (`savedAptMark…` 41.4MB) at the bottom | size comes from the venv |
 
-## Step 6 – latency (scratch `latency.py`, deleted afterwards)
-| Customers per request | p50 | p95 | per customer (p50) |
-|---|---|---|---|
-| 1 (200 calls) | 13.6 ms | 16.8 ms | 13.6 ms |
-| 100 (50 calls) | 13.7 ms | 17.4 ms | 0.14 ms |
-| 1 000 (50 calls) | 33.9 ms | 115.1 ms | 0.03 ms |
+(The 422 in the logs is the page's inline curl that PS 5.1 broke, see Setup.)
 
-Difference with the page: the page shows p50 ≈ 6 ms and ≈ 21 ms for 1 000. My laptop on Windows is about 2× slower, but the trend is the same: **batching makes the cost per customer drop a lot** (13.6 ms → 0.03 ms). The `max` of about 2 060 ms is only the first request: on Windows, `localhost` first tries IPv6 (`::1`) and waits ~2 s before falling back to 127.0.0.1.
+## Step 5 – the cache at work
+Title changed to `"Churn prediction API (TelcoNova)"`, then rebuilt: **28.9 s** total.
+```
+#10 [builder 2/8] COPY --from=ghcr.io/astral-sh/uv:0.10.11 /uv /bin/uv   CACHED
+#11 [builder 4/8] COPY pyproject.toml uv.lock ./                          CACHED
+#12 [builder 5/8] RUN uv sync --frozen --no-dev --no-install-project      CACHED
+#15 [builder 7/8] COPY src ./src                                          DONE 0.0s
+#16 [builder 8/8] RUN uv sync --frozen --no-dev --no-editable             DONE 2.6s
+#19 [runtime 4/5] COPY --from=builder /app/.venv /app/.venv               DONE 4.0s
+#21 exporting / naming to churn-api:v2                                    DONE 18.6s
+```
+This matches the page: only the code, the package install (about 3 s) and the venv copy re-run, and most of the time is the export of the 394 MB venv layer (page: about 20 s).
 
-## Step 7 – wrap up
-`make serve` (Makefile target with `MODEL_PATH` and `PREDICTION_LOG`), `logs/` added to `.gitignore`.
-```
-{"status":"ok"}
-{ "version": 2, "model_name": "churn-classifier", "alias": "champion", "run_id": "744563d55d1843988221f8fe69a8bb25", ...
-```
-One prediction wrote a line to `logs/predictions.jsonl` (timestamp, model_version "2", the inputs, churn_probability 0.9495).
-`uv run pytest` → 51 passed. Commit: `Serve the champion model with a validated FastAPI service`.
+`uv add rich` then rebuild: **66.6 s**, and the dependency layer is **not** cached: `#13 [builder 5/8] RUN uv sync ... --no-install-project` → `Prepared 35 packages in 26.04s`, `Installed 35 packages in 2.40s`. This is about as long as the first build (92 s, which also included pulling the base images).
+Restored: `uv remove rich`, `uv sync --extra train` (mlflow + dvc import again), title put back. `git status`: only the new `.dockerignore`/`Dockerfile`. I rebuilt `churn-api:v2` without rich (684 MB, `rich installed: False`).
 
-## Step 8 (advanced) – trace and protect
-API started with `CHURN_API_KEY=s3cret`:
-```
-401                                  # no key
-HTTP/1.1 200 OK                      # with X-API-Key: s3cret
-x-request-id: crm-7f3a               # our id is echoed back
-```
-Access log (server terminal):
-```
-{"request_id": "6fcccc0245bb4dfba85b164d1b39edc1", "method": "POST", "path": "/predict", "status": 401, "duration_ms": 1.5}
-{"request_id": "crm-7f3a", "method": "POST", "path": "/predict", "status": 200, "duration_ms": 64.7}
-```
-Same as the page (only the durations and the random id differ). I unset the key afterwards so later labs don't get 401.
+**Exercise – `COPY . .` (tested with a scratch Dockerfile, `-f`, never committed):**
+- *Does the image still work?* Yes, it built (exit 0) with the same packages.
+- *Build time after a one-line change of `api.py`?* **71.3 s** instead of 28.9 s. `COPY . .` changes whenever any file changes, so the `uv sync` after it re-runs: `Prepared 32 packages in 26.65s`, `Installed 32 packages`. All dependencies were downloaded again for a one-line edit.
+- *What else could end up in the image?* Built with `--target builder`, `ls -A /app` showed: `.dvc .dvcignore .hypothesis .pytest_cache .ruff_cache ANSWERS.md CHECKPOINT.md Dockerfile MODEL_CARD.md Makefile models notebooks params.yaml dvc.yaml dvc.lock build …`. A `.env` with secrets, notebooks with customer data, or any model would land in a builder layer (and in the build cache). Only `.dockerignore` stands between them and the image, and it does not list `.env` or `notebooks`. Copying file by file is faster and safer.
 
-**Exercise – log the full request body "to debug faster"?** No. The body has customers' personal data (contract, charges, senior status). Putting it in access logs makes many copies in a system that many people can read and that keeps data for a long time. The GDPR does not allow that without a reason and a retention policy. Log only identifiers and metadata (request id, status, duration, model version). The detailed prediction log (Day 4) stays separate, with access control and a retention period.
+**Exercise – prediction log with a bind mount:**
+```
+New-Item -ItemType Directory -Force logs
+docker run --rm -d -p 8000:8000 --name churn -e PREDICTION_LOG=/app/logs/predictions.jsonl -v "${PWD}/logs:/app/logs" churn-api:v2
+2 × POST /predict → {"model_version":"2","predictions":[{"customer_id":null,"churn_probability":0.9664,"churn":true}]}
+logs/predictions.jsonl: 1 line before → 3 lines after
+{"timestamp": "2026-12-14T16:14:20+00:00", "model_version": "2", "customer_id": null, "tenure_months": 2, "monthly_charges": 99.0, "total_charges": null, "contract": "month-to-month", ..., "churn_probability": 0.9664}
+```
+Written inside the container, read on the host. No permission problem on Windows (Docker Desktop), as the page says.
+
+## Step 6 – tags, Makefile, commit
+```
+docker tag churn-api:v2 "churn-api:model-v2-$(git rev-parse --short HEAD)"
+churn-api:model-v2-32587b2   df9b5935e0a1   684MB   156MB
+churn-api:v2                 df9b5935e0a1   684MB   156MB
+docker image inspect --format '{{.Id}}' (both) → sha256:df9b5935e0a1a33c2d5ad42d87bb6dd643884392a164aa928655f4403b2b2e52 (twice)
+```
+Same IMAGE ID: a tag is just a name. Makefile: `docker-build` (tag `churn-api:local`) and `docker-run`, plus `.PHONY` and `make help` lines.
+Commit (page's message): `0cfcf9d Package the API in a multi-stage, non-root container image` (pre-commit hooks passed).
+
+## Step 7 (advanced) – cache mount
+Both `uv sync` lines now use `RUN --mount=type=cache,target=/root/.cache/uv`. I built once to fill the cache (`Prepared 31 packages in 25.12s`), then ran `uv add rich` and the page's `--progress=plain` build:
+```
+#13 0.783 Prepared 4 packages in 299ms      ← only rich, markdown-it-py, mdurl, pygments downloaded
+#13 3.056 Installed 35 packages in 2.27s    ← the venv is still filled with every package
+```
+Same as the page. Clean-up: `uv remove rich; uv sync --extra train`. Rebuilt without rich: still **684 MB**, venv layer 394 MB, so the cache is not in the image (`/root/.cache` is not even readable by `app`). This change is in the final Lab 3.2 commit.
+
+## Step 8 (advanced) – dependency audit
+```
+uv export --frozen --no-dev --no-hashes --no-emit-project -o $env:TEMP/requirements.txt   → 33 pinned lines
+uvx pip-audit -r $env:TEMP/requirements.txt
+No known vulnerabilities found
+```
+Same as the page (33 pinned packages). The image installs 31 packages because numpy and scipy each have two lines (`python_full_version < '3.12'` / `>= '3.12'`).
+
+## Step 9 (advanced) – Trivy scan and SBOM
+```
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image --severity HIGH,CRITICAL --ignore-unfixed churn-api:v2
+churn-api:v2 (debian 13.8)
+Total: 9 (HIGH: 9, CRITICAL: 0)
+│ libc-bin                │ CVE-2026-136270 │ HIGH │ fixed │ 2.41-12+deb13u5 │ 2.41-12+deb13u6      │ glibc: Privilege escalation in AT_SECURE programs
+│ libssl3t64              │ CVE-2026-107494 │      │       │ 3.5.9-1~deb13u1 │ 3.5.10-1~deb13u1     │ OpenSSL DoS via unbounded QUIC frame
+│                         │ CVE-2026-124709 │      │       │                 │                      │ OpenSSL DoS via memory leak in QUIC
+│ libzstd1                │ CVE-2026-124851 │      │       │ 1.5.7+dfsg-1    │ 1.5.7+dfsg-1+deb13u1 │ zstd information disclosure
+│ openssl                 │ CVE-2026-107494, CVE-2026-124709 (same as above)
+│ openssl-provider-legacy │ CVE-2026-107494, CVE-2026-124709 (same as above)
+```
+Full report: `reports/trivy-churn-api-v2.txt` (git-ignored like the other reports).
+**Difference from the page:** 9 HIGH, not 1. The page's `libzstd1 / CVE-2026-124851` is there, plus glibc and three OpenSSL packages. All 9 are Debian base-image packages marked `fixed`. **The Python packages have no findings**, as on the page. The extra ones are advisories published after the page was written, against the same `python:3.12-slim` (built 2026-11-24, digest `5b5fe805…`).
+
+Checking the page's two options:
+- `docker pull python:3.12-slim` → same digest `5b5fe805…`: `--pull` does not help today, as the page says.
+- A scratch variant with `RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*` in the runtime stage → Trivy **`Total: 0 (HIGH: 0, CRITICAL: 0)`**, image 725 MB (+41 MB), less reproducible.
+
+**Decision (recorded):** keep the reproducible Dockerfile from the page and rebuild weekly with `--pull` until `python:3.12-slim` is rebuilt (the usual policy). Accepted risk, to review on 2026-12-21: glibc CVE-2026-136270 needs a setuid program, and the container runs as uid 1000 with no setuid binaries in use. The OpenSSL issues concern QUIC, which the API (plain HTTP behind uvicorn) does not use. The zstd issue is local information disclosure. If the base image is still not rebuilt by then, switch to the `apt-get upgrade` variant.
+
+SBOM: `docker sbom` **no longer exists** in Docker 29.10.1 (`unknown flag: --format`: the deprecated `docker sbom` plugin was removed). I used the page's alternative, Syft, in a container:
+```
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock anchore/syft:latest churn-api:v2 -o spdx-json > reports/sbom.json
+spdxVersion=SPDX-2.3  packages=128  (fastapi 0.166.0, pandas 3.1.1, scikit-learn 1.9.1, libzstd1 1.5.7+dfsg-1, …)
+```
+
+**Exercise – what makes the image heavy?**
+```
+docker run --rm churn-api:v2 sh -c 'du -sh /app/.venv/lib/python3.12/site-packages/* | sort -h | tail -5'
+30M  scipy.libs
+43M  numpy
+49M  sklearn
+81M  pandas
+109M scipy
+(+ numpy.libs 23M, pandera 6.1M)
+```
+Identical to the page's figures. SciPy cannot go (scikit-learn needs it), and pandera (6 MB) is not worth moving. pandas is the first one I would try to remove from the *serving* path: the API could build the input array with NumPy and the pipeline's own encoders. The cheaper levers are removing `tests/` folders and `__pycache__` from site-packages in the builder stage, or a distroless base image.
+
+## Final state
+`uv run pytest` → **51 passed**; `uv run ruff check .` → All checks passed; `dvc status` → up to date.
