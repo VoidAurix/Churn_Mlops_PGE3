@@ -1,40 +1,45 @@
-# Lab 3.1 – Checkpoint
+# Lab 3.2 – Checkpoint
 
-- [x] **`make serve` starts the API and `/docs` shows the documented schema**
+- [x] **`make docker-build` builds the image; `make docker-run` serves predictions identical to `make serve`**
   ```
-  $ make serve
-  MODEL_PATH=models/champion/model.joblib PREDICTION_LOG=logs/predictions.jsonl \
-  uv run uvicorn churn.api:app --reload --port 8000
-  INFO:     Uvicorn running on http://127.0.0.1:8000
-  $ curl -s -o /dev/null -w "%{http_code}\n" localhost:8000/docs
-  200
-  $ curl -s localhost:8000/health
-  {"status":"ok"}
-  ```
+  $ make docker-build
+  docker build --build-arg MODEL_DIR=models/champion -t churn-api:local .
+  #21 naming to docker.io/library/churn-api:local done          (exit 0)
+  $ docker images churn-api:local
+  churn-api:local   7f845123ec21   684MB   156MB
 
-- [x] **`/predict` returns probabilities and the model version; invalid inputs get a 422**
-  ```
-  $ curl -s -X POST localhost:8000/predict -H "Content-Type: application/json" -d '{"customers":[{ docs example }]}'
+  $ make serve            (Git Bash)  + 2 POST /predict
   {"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
-  $ ... contract "weekly"
-  {"detail":[{"type":"literal_error","loc":["body","customers",0,"contract"],"msg":"Input should be 'month-to-month', 'one-year' or 'two-year'", ...}]}
+  {"model_version":"2","predictions":[{"customer_id":null,"churn_probability":0.9664,"churn":true}]}
+  $ make docker-run                   + the same 2 POST /predict
+  {"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
+  {"model_version":"2","predictions":[{"customer_id":null,"churn_probability":0.9664,"churn":true}]}
+  $ diff pred-serve.txt pred-docker.txt
+  IDENTICAL to make serve
   ```
 
-- [x] **`uv run pytest` passes, API tests included**
+- [x] **The container runs as `app`, is reported healthy, and contains no training tools**
   ```
-  $ uv run pytest tests/test_api.py -q
-  16 passed            (15 from the page + the tenure_months=80 case from the exercise)
-  $ uv run pytest -q
-  51 passed
+  $ docker ps --format '{{.Image}} {{.Status}}'
+  churn-api:local Up 6 seconds (healthy)
+  $ docker exec churn whoami
+  app
+  $ docker exec churn ls -A /app
+  .venv
+  model
+  $ docker exec churn python -c "import mlflow"
+  ModuleNotFoundError: No module named 'mlflow'
   ```
 
-- [x] **`src/churn/batch.py` produces a sorted CSV of scores**
+- [x] **A code change rebuilds in seconds thanks to the cache**
   ```
-  $ uv run python -m churn.batch --input data/production/week.csv --output reports/scores.csv
-  batch: 999 scored (reports\scores.csv), 1 quarantined (reports\quarantine.csv)
-  $ head -4 reports/scores.csv
-  customer_id,churn_probability,model_version
-  C021-000516,0.9717,2
-  C021-000526,0.9218,2
-  C021-000523,0.9129,2
+  $ (edit the FastAPI title in src/churn/api.py) ; make docker-build
+  rebuild after code change: exit=0 30.0s, 8 steps CACHED
+  #12 [builder 5/8] RUN uv sync ... --no-install-project   CACHED
+  #15 [builder 7/8] COPY src ./src
+  #16 [builder 8/8] RUN --mount=type=cache,... uv sync --frozen --no-dev --no-editable   (~2.6 s)
   ```
+  (Step 5 with the first Dockerfile: 28.9 s, of which 18.6 s is the image export, against 66.6 s after a dependency change and 71.3 s with `COPY . .`.)
+  The edit was reverted (`git checkout -- src/churn/api.py`) and the image rebuilt.
+
+Advanced steps 7, 8, 9 done: cache mount (`Prepared 4 packages in 299ms`), pip-audit (`No known vulnerabilities found`, 33 pins), Trivy (9 HIGH in the Debian base, all `fixed` upstream, risk accepted and recorded in ANSWERS.md), SBOM SPDX-2.3 with Syft (128 packages).
