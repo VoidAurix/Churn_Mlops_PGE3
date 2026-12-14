@@ -1,6 +1,6 @@
 # Entry points of the project. Run `make help` to list them.
 # Recipe lines MUST start with a TAB, not spaces.
-.PHONY: help install data pipeline serve mlflow-ui tune register promote export test lint format
+.PHONY: help install data pipeline serve mlflow-ui tune register promote export test lint format docker-build docker-run
 
 help:
 	@echo "make install  - create .venv and install the locked dependencies (uv sync --extra train)"
@@ -15,6 +15,8 @@ help:
 	@echo "make test     - run the test suite"
 	@echo "make lint     - check style and formatting (ruff)"
 	@echo "make format   - fix style and formatting (ruff)"
+	@echo "make docker-build - build the serving image churn-api:local (champion model)"
+	@echo "make docker-run   - run the serving image on http://localhost:8000"
 
 install: ## Create the virtual environment with every dependency
 	uv sync --extra train
@@ -58,3 +60,10 @@ lint: ## Check style and formatting, change nothing
 format: ## Fix style and formatting
 	uv run ruff check --fix .
 	uv run ruff format .
+
+# The tag "local" is the one the Kubernetes manifests use (Lab 3.4).
+docker-build: ## Build the serving image with the champion model
+	docker build --build-arg MODEL_DIR=models/champion -t churn-api:local .
+
+docker-run: ## Run the serving image on port 8000
+	docker run --rm -p 8000:8000 churn-api:local
