@@ -5,8 +5,8 @@ stages:
     deps:
     - path: data/raw/customers.csv
       hash: md5
-      md5: b71192fbd06b7f9d784905b93a51e858
-      size: 314469
+      md5: 32310455cb8eddecaea225deaa6c04b2
+      size: 330710
     - path: src/churn/prepare.py
       hash: md5
       md5: 7019764cb9dd1a003760724f87b89d4c
@@ -25,19 +25,19 @@ stages:
     outs:
     - path: data/processed/test.csv
       hash: md5
-      md5: f5e38419900ee81617c9596aa382f41c
-      size: 63778
+      md5: f86377f92ac31c3eb6c6402540497f03
+      size: 65585
     - path: data/processed/train.csv
       hash: md5
-      md5: 3f138d10b47ff00bb2c88ed87a45fcef
-      size: 254287
+      md5: 69268617f60550df6297122c035d7a45
+      size: 263624
   train:
     cmd: python -m churn.train
     deps:
     - path: data/processed/train.csv
       hash: md5
-      md5: 3f138d10b47ff00bb2c88ed87a45fcef
-      size: 254287
+      md5: 69268617f60550df6297122c035d7a45
+      size: 263624
     - path: src/churn/features.py
       hash: md5
       md5: d9d04f6a853aff13d34a1b4c53f90c8c
@@ -63,22 +63,22 @@ stages:
     outs:
     - path: models/metadata.json
       hash: md5
-      md5: 054947d2859fe9671bb1bb0745d524ab
+      md5: 219696adba4c179e3755444712251074
       size: 489
     - path: models/model.joblib
       hash: md5
-      md5: 3a26de11e519f3c58c494403114657a7
+      md5: d576715278c4513f9c54cb1334858bfd
       size: 4833
   evaluate:
     cmd: python -m churn.evaluate
     deps:
     - path: data/processed/test.csv
       hash: md5
-      md5: f5e38419900ee81617c9596aa382f41c
-      size: 63778
+      md5: f86377f92ac31c3eb6c6402540497f03
+      size: 65585
     - path: models/model.joblib
       hash: md5
-      md5: 3a26de11e519f3c58c494403114657a7
+      md5: d576715278c4513f9c54cb1334858bfd
       size: 4833
     - path: src/churn/evaluate.py
       hash: md5
@@ -92,5 +92,5 @@ stages:
     outs:
     - path: reports/metrics.json
       hash: md5
-      md5: 93fb9df4f33d15881ee026a2b584801a
-      size: 103
+      md5: a672fb0fbe4e3547929bcf924ba1d35f
+      size: 104
