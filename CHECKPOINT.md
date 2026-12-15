@@ -1,33 +1,37 @@
-# Lab 4.2 checkpoint
+# Lab 4.3 checkpoint
 
-- [x] **`uv run pytest tests/test_monitoring.py` passes.**
+- [x] **`uv run pytest` passes, monitoring tests included.**
   ```
-  ........                                                                 [100%]
-  8 passed in 4.36s
-  (whole suite: 59 passed, 1 warning in 13.88s)
+  59 passed, 1 warning in 9.37s
   ```
 
-- [x] **Three reports exist: `reports/drift-week7.json`, `reports/drift-week8.json` and `reports/drift-week9.json`.**
+- [x] **`data-v2` is tagged, pushed with Git, and its data pushed with DVC.**
   ```
-  drift-log.json     1472
-  drift-week7.json   1874
-  drift-week8.json   1912
-  drift-week9.json   2139
+  git commit -am "CRM export after the price increase (data v2)"  -> 7310346
+  git tag data-v2                                                  (git tag --points-at 7310346 -> data-v2)
+  uv run dvc push                                                  -> 4 files pushed
+  uv run dvc status                                                -> Data and pipelines are up to date.
   ```
-  (git-ignored, like the page says; regenerate with the commands in ANSWERS.md.)
+  The Git push of the tag runs at the end of Day 4 (`git push origin --tags`, see the final status).
 
-- [x] **The report flags the drifted week (PSI, ROC AUC 0.796) and not the normal week.**
+- [x] **Version 3 is `@champion`, promoted on recent labelled data, and served by the API (`/model` says version 3).**
   ```
-  week 7: dataset drift: False (0% of features)   roc_auc 0.8458 degraded: False  -> no action needed
-  week 8: monthly_charges 0.372 YES, support_calls 0.433 YES
-          dataset drift: True (29% of features)   roc_auc 0.796  degraded: True   -> retrain the model
+  on data\production\labeled_8.csv: champion v2 roc_auc=0.796, challenger v3 roc_auc=0.8942
+  bootstrap: difference +0.0983, 95 % interval [+0.0624, +0.1367], P(challenger better) = 1.0
+  PROMOTED: version 3 is now @champion
+  exported churn-classifier v3 (@champion) to models\champion
+  curl.exe -s localhost:8000/model  ->  {"version":3,"model_name":"churn-classifier","alias":"champion",...
+  ```
+  Rollback rehearsed: v3 → v2 in 27.9 s, then forward to v3 in 25.6 s (`{"version":3,...` at the end).
+
+- [x] **The drift report on the week after the price increase is clean with version 3.**
+  ```
+  dataset drift: False (0% of features)
+  roc_auc on current data: 0.8942 (offline: 0.8714) degraded: False
+  RECOMMENDATION: no action needed
   ```
 
-- [x] **You can explain why the `--drift 0.6` week degrades before most features cross the PSI threshold.**
-  Week 9: only `monthly_charges` is flagged (PSI 0.230, 14 % of features: no dataset drift), but the ROC AUC is already 0.7699. The drift is mostly concept drift, plus small shifts spread over several features: the link between inputs and churn changed (support calls no longer mean churn, price matters more) before any single input moved past 0.2. PSI looks at one feature at a time and at inputs only. The domain classifier, which combines the features, flags it (AUC 0.689 > 0.6), and the labels confirm the drop. Monitor the inputs and the performance, and get the labels early.
+- [x] **`MODEL_CARD.md` describes version 3.**
+  `# Model card: churn-classifier v3`: trained on `data-v2`, run `0609dd4d3656482293114f168417454f`, ROC AUC 0.871 (test of data-v2), 0.894 on week 8 (v2: 0.796), rollback command.
 
-- [x] **Advanced: Step 4 (domain classifier) and Step 5 (estimated performance).**
-  ```
-  week 8: domain classifier AUC 0.8205 (drift)   week 7: 0.4834 (no drift)   week 9: 0.6889 (drift)
-  estimated precision week 7: 0.659 (real 0.661)   week 8: 0.731 (real 0.485)
-  ```
+- [x] **Advanced: Step 3 (bootstrap) and Step 5 (training windows).** Outputs identical to the page; see ANSWERS.md.

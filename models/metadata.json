@@ -1,12 +1,12 @@
 {
   "model_name": "churn-classifier",
   "algorithm": "logistic_regression",
-  "run_id": "744563d55d1843988221f8fe69a8bb25",
-  "model_uri": "models:/m-673f188dff7545288056d0a289212d48",
-  "cv_roc_auc": 0.8243,
+  "run_id": "0609dd4d3656482293114f168417454f",
+  "model_uri": "models:/m-1f544b23166c4c359bc8722c1a8bb3ed",
+  "cv_roc_auc": 0.8763,
   "train_rows": 4000,
-  "git_commit": "201af04",
-  "trained_at": "2026-12-10T18:21:30+00:00",
+  "git_commit": "7310346",
+  "trained_at": "2026-12-15T23:25:02+00:00",
   "features": [
     "tenure_months",
     "monthly_charges",

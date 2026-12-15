@@ -1,161 +1,184 @@
-# Lab 4.2 answers: detect the drift, with and without labels
+# Lab 4.3 answers: close the loop (retrain, promote, redeploy)
 
-Environment: Windows 11, PowerShell 5.1, Docker Desktop, uv. Folder `lab4/lab-4.2`, copied from `lab4/lab-4.1`.
-Starting point: `data/processed/train.csv` exists (4 000 rows), `reports/metrics.json` gives the offline ROC AUC 0.8571 (as on the page).
-To save memory, only the `api` service was started (`docker compose up -d api`), because only the simulator needs
-it. It was stopped right after Step 3. Prometheus and Grafana are not used in this lab.
+Environment: Windows 11, PowerShell 5.1, Docker Desktop, uv. Folder `lab4/lab-4.3`, copied from `lab4/lab-4.2`.
 
-## Step 1: The drift and performance report
+## Starting point
 ```
-uv add "scipy>=1.13"                  -> pyproject.toml: "scipy>=1.13" added to the dependencies
-uv run pytest tests/test_monitoring.py
-........                                                                 [100%]
-8 passed in 4.36s
-```
-`src/churn/monitoring.py` and `tests/test_monitoring.py` were copied from the page, then `ruff format` was run (it only fixed blank lines). The tests use the existing session fixture `model` in `tests/conftest.py`.
-
-## Step 2: A normal week (seed 7)
-```
-sent 600 customers (drift=0.0); predicted churners: 121 (20.2%); actual churn rate 28.7%
-feature                PSI  drift
-tenure_months        0.013  -
-monthly_charges      0.026  -
-total_charges        0.005  -
-support_calls        0.006  -
-contract             0.004  -
-payment_method       0.002  -
-internet_service     0.002  -
-dataset drift: False (0% of features)
-roc_auc on current data: 0.8458 (offline: 0.8571) degraded: False
-RECOMMENDATION: no action needed
-```
-**Identical to the page.** The 0.011 gap with the offline score is sampling noise on 600 customers, inside the 0.05 tolerance.
-
-On the prediction log (10 956 lines, Lab 4.1 traffic: normal and drifted mixed, plus this lab's weeks):
-```
-uv run python -m churn.monitoring --current logs/predictions.jsonl --out reports/drift-log.json
-tenure_months        0.004  -
-monthly_charges      0.197  -
-total_charges        0.026  -
-support_calls        0.163  -
-contract             0.041  -
-payment_method       0.000  -
-internet_service     0.000  -
-dataset drift: False (0% of features)
-RECOMMENDATION: no action needed
-```
-There is no ROC AUC line, because the log has no labels. The normal traffic dilutes the drifted traffic, so
-`monthly_charges` (0.197) stays just below 0.2. This is why a drift report must cover one window, not everything
-since the start. The log was written by the container without any permission fix: on Windows, Docker Desktop
-gives the container write access, as the page says.
-
-## Step 3: After the price increase (seed 8)
-```
-sent 600 customers (drift=1.0); predicted churners: 266 (44.3%); actual churn rate 27.8%
-tenure_months        0.006  -
-monthly_charges      0.372  YES
-total_charges        0.068  -
-support_calls        0.433  YES
-contract             0.157  -
-payment_method       0.004  -
-internet_service     0.003  -
-dataset drift: True (29% of features)
-roc_auc on current data: 0.796 (offline: 0.8571) degraded: True
+uv run python -m churn.monitoring --current data/production/labeled_8.csv --model models/champion/model.joblib
 RECOMMENDATION: retrain the model
+git status --short   ->  (empty: clean)
 ```
-**Identical to the page.** From `reports/drift-week8.json`:
-```
-reference_rows 4000, current_rows 600, drifted_features ["monthly_charges", "support_calls"]
-"monthly_charges": {"type":"numeric","psi":0.3721,"ks_p_value":0.0,"reference_mean":60.801,"current_mean":74.887,"drift":true}
-"contract":        {"type":"categorical","psi":0.1565,"chi2_p_value":0.0,"drift":false}
-```
-The mean bill went from 60.80 € to 74.89 €, which is +14.09 €.
 
-### Exercise
-1. **Which kinds of drift are present?**
-   - **Data (covariate) drift:** the inputs changed. `monthly_charges` is about 14 € higher (PSI 0.37), there are
-     more `support_calls` (PSI 0.43) and more month-to-month contracts (PSI 0.16).
-   - **Concept drift:** the link between the inputs and churn changed. With the same model and code, the ROC AUC
-     fell from 0.857 to 0.796. The model also flags 44.3 % of customers while only 27.8 % really churn, so its
-     probabilities no longer mean what they did.
-   - **Little prior (label) drift:** the actual churn rate is 27.8 %, against 28.7 % on the normal week.
-2. **`contract` has a PSI of 0.157: what does it mean, and why is it not flagged?** A PSI between 0.1 and 0.2 is
-   a moderate change: here, more month-to-month contracts (shares 0.504 → 0.690). The biggest term of the PSI is
-   two-year, which halved (0.219 → 0.112). The PSI stays below the 0.2 threshold, so the feature is not counted
-   as drifted, but it is worth watching because next week it may cross the threshold. Its chi-squared p-value of
-   0.0 only says the difference is real. The PSI says how big it is, and the decision uses the PSI.
-3. **Intermediate week (`--drift 0.6`, seed 9):**
+### Fix before starting: a self-contained MLflow registry
+The `mlflow.db` copied down the labs (from Lab 2.2) stores **absolute** artifact paths. Experiment `churn` pointed
+to `lab2/lab-2.2/mlruns/1`, and the v2 model files existed only there. Retraining here would have written the v3
+artifacts into a finished lab folder. In `lab-4.3` only, I did two things:
+1. I copied the missing artifacts from `lab2/lab-2.2/mlruns/1` into `lab-4.3/mlruns/1`. Lab 2 was only read.
+2. I rewrote the paths of experiment 1 in this lab's `mlflow.db`: `experiments.artifact_location` (1 row),
+   `runs.artifact_uri` (6), `logged_models.artifact_location` (6) and `model_versions.storage_location` (2), from
+   `.../lab2/lab-2.2/mlruns/1` to `.../lab4/lab-4.3/mlruns/1`.
+
+Check: `export --alias champion` → `exported churn-classifier v2 (@champion) to models\champion`. The v3 run
+was written under `lab-4.3/mlruns/1`, and the newest file in `lab2/lab-2.2/mlruns/1/models` is still from 2026-12-10.
+`mlflow.db` and `mlruns/` are git-ignored, so this change is local only.
+
+Registry at the start: v1 and v2, `@champion` = `@challenger` = 2, the same as the page's table.
+
+## Step 1: Retrain on the new data
+```
+uv run python -m churn.data --n 5000 --seed 2026 --drift 1.0 --out data/raw/customers.csv
+Wrote 5025 customers to data\raw\customers.csv (churn rate 31.1%)
+uv run dvc add data/raw/customers.csv
+git commit -am "CRM export after the price increase (data v2)"   -> [main 7310346]
+git tag data-v2
+uv run dvc repro
+prepare: 5025 raw rows, train 4000, test 1000
+train: logistic_regression cv_roc_auc=0.8763 run_id=0609dd4d3656482293114f168417454f
+evaluate: roc_auc=0.8714, f1=0.7057, precision=0.6775, recall=0.7363, accuracy=0.809
+uv run dvc push                       ->  4 files pushed
+uv run python -m churn.registry register
+Created version '3' of model 'churn-classifier'.
+registered churn-classifier version 3 as @challenger
+```
+The ROC AUC (0.8714) and the CV score (0.8763) are identical to the page. F1, precision, recall and accuracy
+differ (page: 0.6633 / 0.6961 / 0.6334 / 0.8) because the 0.4 decision threshold of Lab 3.3 is merged; the page
+expects this. `make register` was replaced by its `uv run` command, as in the page's PowerShell tab.
+
+## Step 2: Promote on recent labelled data
+```
+uv run python -m churn.registry promote --data data/production/labeled_8.csv
+on data\production\labeled_8.csv: champion v2 roc_auc=0.796, challenger v3 roc_auc=0.8942
+PROMOTED: version 3 is now @champion
+```
+**Identical to the page.** Version 2 now has the registry tag `replaced_by: 3`. Nothing was deployed: only the alias moved.
+
+## Step 3 (advanced): the same decision with a confidence interval
+```
+uv run python -m churn.registry alias champion 2      -> @champion now points to version 2 (was version 3)
+uv run python -m churn.registry alias challenger 3    -> @challenger now points to version 3 (was version 3)
+uv run python -m churn.registry promote --bootstrap --data data/production/labeled_8.csv
+on data\production\labeled_8.csv: champion v2 roc_auc=0.796, challenger v3 roc_auc=0.8942
+bootstrap: difference +0.0983, 95 % interval [+0.0624, +0.1367], P(challenger better) = 1.0
+PROMOTED: version 3 is now @champion
+```
+**Identical to the page.** Even the low end of the interval (+0.062) is far above 0. In Lab 2.4 the same rule
+refused a gain of 0.0006; after a real market change, 600 customers are enough evidence.
+
+## Step 4: Ship it and check
+```
+uv run python -m churn.registry export --alias champion --out models/champion
+exported churn-classifier v3 (@champion) to models\champion
+docker compose up --build -d          (whole stack, so that Prometheus records the model version)
+api Up 6 seconds (healthy) / grafana Up / prometheus Up
+curl.exe -s localhost:8000/model  ->  {"version":3,"model_name":"churn-classifier","alias":"champion","run_id":"0609dd4d3656482293114f168417454f",...
+```
+
+### Exercise: rehearse the rollback (timed)
+```
+@champion now points to version 2 (was version 3)          alias: 8.7 s
+exported churn-classifier v2 (@champion) to models\champion export: 9.1 s
+docker compose up --build -d api                            build + restart: 5.8 s
+/model answers                                              4.3 s
+{"version":2,"model_name":"churn-classif
+ROLLBACK TOTAL: 27.9 s
+@champion now points to version 3 (was version 2)
+exported churn-classifier v3 (@champion) to models\champion
+{"version":3,"model_name":"churn-classif
+FORWARD TOTAL: 25.6 s
+```
+1. **What do `alias` and `export` print?** `@champion now points to version 2 (was version 3)`, then
+   `exported churn-classifier v2 (@champion) to models\champion`, and `/model` starts with `{"version":2`. The
+   forward prints the same lines with 3 and 2 swapped. `(was version 3)` is the audit trail of the rollback.
+2. **How long did it take, and which step was the longest?** 28 s for the rollback and 26 s for the forward,
+   under a minute as the page says. On this machine, the two `uv run` registry commands (alias 8.7 s, export
+   9.1 s) took longer than the build (5.8 s). They mostly start Python and import MLflow. The build was fast
+   because every layer except the model comes from the cache. With one image tag per model version (Lab 3.3,
+   Step 7), a rollback is just a deploy of the previous tag, with no export and no build.
+3. **What did the "Model version served" panel show, and what happened to the counters?** The panel reads
+   `churn_model_info`, and its history in Prometheus goes 3 → 2 → 3:
    ```
-   sent 600 customers (drift=0.6); predicted churners: 191 (31.8%); actual churn rate 30.3%
-   tenure_months        0.023  -
-   monthly_charges      0.230  YES
-   total_charges        0.024  -
-   support_calls        0.070  -
-   contract             0.029  -
-   payment_method       0.001  -
-   internet_service     0.003  -
-   dataset drift: False (14% of features)
-   roc_auc on current data: 0.7699 (offline: 0.8571) degraded: True
-   RECOMMENDATION: retrain the model
+   version 3: 00:27:54 ..        (deploy)
+   version 2: 00:28:44 .. 00:29:19  (rollback)
+   version 3: .. 00:29:44        (forward)
    ```
-   **What is surprising:** only `monthly_charges` crosses the PSI threshold (1 feature of 7 = 14 %, below the
-   25 % needed for a dataset drift). Yet the ROC AUC is already 0.770, which is **lower than on the fully drifted
-   week (0.796)**. The report recommends retraining only because of the performance signal.
-   **What it teaches:** input drift is an early but incomplete signal. Concept drift can hurt the model while
-   most features look stable, so monitor both the inputs and the real performance, and get the labels as early as
-   possible. The multivariate detector of Step 4 catches this week (AUC 0.689) where PSI does not.
+   The API counters restarted from 0 at each restart: after the forward, `/metrics` showed only
+   `churn_api_requests_total{endpoint="/model"} 1.0` and `{endpoint="/health"} 1.0`. `rate()` handles the reset
+   (Lab 4.1). The data, the code and the training did not change: a rollback only moves a label and redeploys.
 
-Committed with the page's message (one commit for the lab):
-```
-uv run pytest      ->  59 passed, 1 warning in 13.88s
-git commit -m "Add the drift and performance report"
-```
-`reports/drift-*.json` and `data/production/` are git-ignored, so they are not committed.
+The stack was then stopped (`docker compose down`).
 
-## Step 4 (advanced): Multivariate drift with the domain classifier
+### Check that the problem is gone
 ```
-week 8: multivariate drift: True  (domain classifier AUC 0.8205, most telling features: monthly_charges, avg_monthly_spend, support_calls)
-week 7: multivariate drift: False (domain classifier AUC 0.4834, most telling features: avg_monthly_spend, monthly_charges, total_charges)
-```
-**Identical to the page** (0.8205 and 0.4834). `avg_monthly_spend` is computed by `RatioFeatures`; it is not a column of the CSV.
-
-**Exercise: does it flag the drift that PSI missed on week 9?**
-```
-week 9: dataset drift: False (14% of features)
-        multivariate drift: True (domain classifier AUC 0.6889, most telling features: monthly_charges, avg_monthly_spend, calls_per_year)
-        roc_auc on current data: 0.7699 (offline: 0.8571) degraded: True
-```
-Yes. The AUC of 0.689 is above the 0.6 alarm (page: 0.689), while PSI flags only one feature. The classifier
-combines small shifts of several features into one strong signal.
-
-## Step 5 (advanced): Estimate the performance before the labels arrive
-```
-estimated without labels: precision 0.6592, recall 0.4782, churn rate 0.278
-roc_auc on current data: 0.8458 (offline: 0.8571) degraded: False
+uv run python -m churn.monitoring --current data/production/labeled_8.csv --model models/champion/model.joblib --out reports/drift-week8-v3.json
+tenure_months        0.021  -
+monthly_charges      0.013  -
+total_charges        0.021  -
+support_calls        0.005  -
+contract             0.010  -
+payment_method       0.013  -
+internet_service     0.005  -
+dataset drift: False (0% of features)
+roc_auc on current data: 0.8942 (offline: 0.8714) degraded: False
 RECOMMENDATION: no action needed
-estimated without labels: precision 0.7312, recall 0.72, churn rate 0.4502
-roc_auc on current data: 0.796 (offline: 0.8571) degraded: True
-RECOMMENDATION: retrain the model
 ```
-Compared with reality (`performance.metrics.precision` and `performance.actual_churn_rate` in the JSON):
+**Identical to the page** (last three lines). There is no drift on the same customers because the reference
+changed: `dvc repro` rebuilt `data/processed/train.csv` from data-v2, and `reports/metrics.json` now holds the v3
+offline score (0.8714).
 
-| Week | Estimated precision | Real precision | Estimated churn rate | Real churn rate |
-|---|---|---|---|---|
-| 7 (normal) | 0.659 | 0.661 | 27.8 % | 28.7 % |
-| 8 (after the price increase) | 0.731 | **0.485** | 45.0 % | 27.8 % |
+### Model card
+`MODEL_CARD.md` now describes version 3: the title, the model details (run `0609dd4d…`, commit `7310346`, tag
+`data-v2`, why v2 was replaced, the rollback command), the training data (data-v2, 4 000 training customers,
+churn 31.1 %), the evaluation data, the metrics (0.871 test, 0.894 on week 8 vs 0.796 for v2, the bootstrap
+interval) and a limitation from Step 5. The v2 per-slice table was removed because it was not recomputed for v3.
 
-This is identical to the page. On the normal week the estimate is excellent. On the drifted week it is wrong in
-the reassuring direction: it promises 0.73 when the real precision is 0.49. The model still trusts the old link
-between support calls and churn, so its probabilities are wrong, and so is any estimate built on them. The
-estimate is an early signal for data drift, never a substitute for labels under concept drift. Once the labels
-arrive, the gap between estimated and real precision is itself a concept-drift metric.
+### Exercise (automation): scheduled drift check
+File `.github/workflows/drift-check.yml`: the page's solution, a weekly job that runs
+`python -m churn.monitoring --fail-on-drift` and, when it fails (`if: failure()`), opens an issue
+`Drift detected: retraining needed` with `gh issue create`. It does not retrain directly: a human decides.
+- **What does it need access to?** Read access to the DVC remote (the reference `data/processed/train.csv`), the
+  model registry (`models/champion`) and the production data (last week's labelled customers), all through
+  secrets. It also needs `contents: read` to check out the code and `issues: write` to open the issue (least
+  privilege, with `GH_TOKEN: github.token`).
+- **Difference from the page:** I commented out the `schedule:` trigger and kept `workflow_dispatch`. Pushed
+  as is, the workflow would really run every Monday on GitHub, fail (no access to the local remote and registry,
+  as the page says) and open a new "Drift detected" issue each week. The design is unchanged and documented in
+  the file.
 
-Note: Step 5 overwrites `reports/drift-week7.json` and `drift-week8.json` (same `--out` as on the page), so the
-final week 7 and week 8 files hold the drift, estimate and performance parts. `drift-week9.json` holds the multivariate part.
+### Save your work
+```
+git add .
+git commit -m "Retrain and promote version 3 on post-increase data (data-v2)"
+```
+`git push` and `git push origin data-v2` are run once at the end of Day 4, as you asked (`git push origin main` and `git push origin --tags`, which includes `data-v2`).
 
-## Differences with the page
-None in the numbers: every PSI, ROC AUC, domain-classifier AUC and estimate is identical. Two differences in
-how I ran it:
-- I started only the `api` container instead of the whole Lab 4.1 stack, to save memory. Prometheus and Grafana
-  are not used in this lab.
-- I ran `ruff format` on the two pasted files.
+The rollback note for the release: "v3 replaces v2; rollback: `uv run python -m churn.registry alias champion 2`, then `make export` and `docker compose up --build -d api`". It is also in the model card.
+
+## Step 5 (advanced): Compare training windows
+`compare_windows.py` was copied from the page's solution, run with `uv run python compare_windows.py`, then
+moved out of the repository (a scratch script, not committed):
+```
+v1 only                new market 0.7964  old market 0.8452
+v2 only                new market 0.8936  old market 0.7277
+v1 + v2                new market 0.8781  old market 0.8011
+v2 + last 1000 of v1   new market 0.8929  old market 0.7501
+```
+**Identical to the page.**
+
+**Which window for version 4, and what would change my mind?** If the business confirms the price increase is
+permanent, I would choose **v2 only**, or v2 plus the last 1 000 rows of v1 (0.893, almost the same). It is the
+best on the market we will face, and adding recent v1 rows makes the old market less bad (0.75 vs 0.73). If the
+change might be reverted (a temporary promotion, a competitor's move), **v1 + v2** loses only 0.016 on the new
+market and stays robust on the old one (0.80). A new labelled week that looks like the old market would make me
+switch to v1 + v2. The window should be a parameter in `params.yaml` (for example `data.window_months`), so that
+DVC and MLflow track it.
+
+## Differences with the page (summary)
+| Item | Page | Mine | Why |
+|---|---|---|---|
+| MLflow artifact paths | n/a | repointed experiment 1 to `lab-4.3/mlruns/1` | absolute paths in the copied `mlflow.db` pointed to Lab 2.2 |
+| evaluate F1 / precision / recall / accuracy | 0.6633 / 0.6961 / 0.6334 / 0.8 | 0.7057 / 0.6775 / 0.7363 / 0.809 | threshold 0.4 merged in Lab 3.3 (the page expects this) |
+| Everything else (ROC AUC, promote, bootstrap, drift report, windows) | — | identical | — |
+| Rollback, longest step | build and restart | registry commands (≈ 9 s each) | Python and MLflow start-up on Windows; build fully cached |
+| `drift-check.yml` | `schedule` every Monday | schedule commented out, `workflow_dispatch` kept | avoids a failing run and a new issue every Monday on the real repo |
+| Commits | 2 (data v2, then retrain) | the same 2 | `data-v2` must tag the data commit |
+| `git push` in Step 4 | pushed here | pushed once at the end of Day 4 | your instruction |
