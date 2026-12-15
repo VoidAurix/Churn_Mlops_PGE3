@@ -1,184 +1,195 @@
-# Lab 4.3 answers: close the loop (retrain, promote, redeploy)
+# Lab 4.4 answers: shadow, canary, audit and govern
 
-Environment: Windows 11, PowerShell 5.1, Docker Desktop, uv. Folder `lab4/lab-4.3`, copied from `lab4/lab-4.2`.
+Environment: Windows 11, PowerShell 5.1, uv. Folder `lab4/lab-4.4`, copied from `lab4/lab-4.3`. The APIs and the
+router ran with `uvicorn` directly (no Docker in this lab), one background process each, and were all stopped at
+the end (ports 8000–8002 free).
 
 ## Starting point
 ```
-uv run python -m churn.monitoring --current data/production/labeled_8.csv --model models/champion/model.joblib
-RECOMMENDATION: retrain the model
-git status --short   ->  (empty: clean)
+docker compose ps                         -> (nothing running)
+Test-Path models/champion/model.joblib    -> True   (version 3, Lab 4.3)
+uv run python -m churn.registry --help    -> usage: registry.py [-h] {register,promote,export,alias} ...
 ```
+Same fix as in Lab 4.3: the experiment-1 paths in this lab's `mlflow.db` were repointed from `lab-4.3/mlruns/1`
+to `lab-4.4/mlruns/1`, so the registry reads and writes inside this folder only. Both files are git-ignored.
 
-### Fix before starting: a self-contained MLflow registry
-The `mlflow.db` copied down the labs (from Lab 2.2) stores **absolute** artifact paths. Experiment `churn` pointed
-to `lab2/lab-2.2/mlruns/1`, and the v2 model files existed only there. Retraining here would have written the v3
-artifacts into a finished lab folder. In `lab-4.3` only, I did two things:
-1. I copied the missing artifacts from `lab2/lab-2.2/mlruns/1` into `lab-4.3/mlruns/1`. Lab 2 was only read.
-2. I rewrote the paths of experiment 1 in this lab's `mlflow.db`: `experiments.artifact_location` (1 row),
-   `runs.artifact_uri` (6), `logged_models.artifact_location` (6) and `model_versions.storage_location` (2), from
-   `.../lab2/lab-2.2/mlruns/1` to `.../lab4/lab-4.3/mlruns/1`.
+## Step 1: Shadow mode in the churn API
+`_shadow_scores` in `src/churn/api.py`: when `SHADOW_MODEL_PATH` is set, every request is also scored by the
+shadow model. The `try ... except` counts a shadow failure (`churn_shadow_errors_total`) and swallows it, so the
+client always gets the served model's answer. `churn_shadow_abs_diff` observes |p_shadow − p_served| for each
+customer, and `churn_shadow_disagreements_total` counts the customers whose decisions differ at the threshold.
+The shadow probabilities go to the prediction log only, never to the client.
 
-Check: `export --alias champion` → `exported churn-classifier v2 (@champion) to models\champion`. The v3 run
-was written under `lab-4.3/mlruns/1`, and the newest file in `lab2/lab-2.2/mlruns/1/models` is still from 2026-12-10.
-`mlflow.db` and `mlruns/` are git-ignored, so this change is local only.
+## Step 2: Shadow the retrained model
+```
+uv run python -m churn.registry alias legacy 2                         -> @legacy now points to version 2
+uv run python -m churn.registry export --alias legacy --out models/legacy  -> exported churn-classifier v2 (@legacy) to models\legacy
+```
+**Mismatch fixed:** `models/legacy/` was not git-ignored. Only `models/champion/` and `models/release/` were, so
+the page's `git add .` in Step 6 would have committed a model binary. I added `models/legacy/` to `.gitignore`;
+the model lives in the registry.
 
-Registry at the start: v1 and v2, `@champion` = `@challenger` = 2, the same as the page's table.
+API started with `MODEL_PATH=models/legacy/model.joblib`, `SHADOW_MODEL_PATH=models/champion/model.joblib`,
+`PREDICTION_LOG=logs/shadow.jsonl`, then:
+```
+uv run python -m churn.simulate --n 600 --drift 1.0 --seed 8
+sent 600 customers (drift=1.0); predicted churners: 266 (44.3%); actual churn rate 27.8%
+churn_shadow_disagreements_total 174.0
+churn_shadow_abs_diff_count 600.0
+churn_shadow_abs_diff_sum 137.19856306589222
+churn_shadow_errors_total 0.0
+Get-Content logs/shadow.jsonl -Tail 1
+{"timestamp": "2026-12-15T23:35:31+00:00", "model_version": "2", "customer_id": "C008-000599", ..., "churn_probability": 0.4389, "shadow_probability": 0.2302}
+```
+**Identical to the page** (174, 600, 137.1986, 0). The mean difference is 137.2 / 600 = 0.23, and the models
+disagree on 174 / 600 = 29 % of the customers. The labels (`labeled_8.csv`) show that v3 is right: ROC AUC
+0.894 vs 0.796 (Lab 4.3).
 
-## Step 1: Retrain on the new data
-```
-uv run python -m churn.data --n 5000 --seed 2026 --drift 1.0 --out data/raw/customers.csv
-Wrote 5025 customers to data\raw\customers.csv (churn rate 31.1%)
-uv run dvc add data/raw/customers.csv
-git commit -am "CRM export after the price increase (data v2)"   -> [main 7310346]
-git tag data-v2
-uv run dvc repro
-prepare: 5025 raw rows, train 4000, test 1000
-train: logistic_regression cv_roc_auc=0.8763 run_id=0609dd4d3656482293114f168417454f
-evaluate: roc_auc=0.8714, f1=0.7057, precision=0.6775, recall=0.7363, accuracy=0.809
-uv run dvc push                       ->  4 files pushed
-uv run python -m churn.registry register
-Created version '3' of model 'churn-classifier'.
-registered churn-classifier version 3 as @challenger
-```
-The ROC AUC (0.8714) and the CV score (0.8763) are identical to the page. F1, precision, recall and accuracy
-differ (page: 0.6633 / 0.6961 / 0.6334 / 0.8) because the 0.4 decision threshold of Lab 3.3 is merged; the page
-expects this. `make register` was replaced by its `uv run` command, as in the page's PowerShell tab.
+### Exercise: the latency cost of the shadow
+`latency.py` of Lab 3.1 was a deleted scratch file, so I recreated a minimal one outside the repository: 200
+calls of one customer to `http://127.0.0.1:8000/predict` after 5 warm-up calls, reporting p50 and p95.
+| API | p50 | p95 |
+|---|---|---|
+| v2 + v3 in shadow | 25.3 ms | 46.7 ms |
+| v2 alone (restarted without `SHADOW_MODEL_PATH`) | 14.8 ms | 34.5 ms |
 
-## Step 2: Promote on recent labelled data
-```
-uv run python -m churn.registry promote --data data/production/labeled_8.csv
-on data\production\labeled_8.csv: champion v2 roc_auc=0.796, challenger v3 roc_auc=0.8942
-PROMOTED: version 3 is now @champion
-```
-**Identical to the page.** Version 2 now has the registry tag `replaced_by: 3`. Nothing was deployed: only the alias moved.
+The shadow adds about 10 ms at p50: the second `predict_proba` plus the extra log and metric work, done inline.
+Lab 3.1 measured a 13.6 ms p50 for one model on this laptop, and these numbers are consistent with it.
 
-## Step 3 (advanced): the same decision with a confidence interval
-```
-uv run python -m churn.registry alias champion 2      -> @champion now points to version 2 (was version 3)
-uv run python -m churn.registry alias challenger 3    -> @challenger now points to version 3 (was version 3)
-uv run python -m churn.registry promote --bootstrap --data data/production/labeled_8.csv
-on data\production\labeled_8.csv: champion v2 roc_auc=0.796, challenger v3 roc_auc=0.8942
-bootstrap: difference +0.0983, 95 % interval [+0.0624, +0.1367], P(challenger better) = 1.0
-PROMOTED: version 3 is now @champion
-```
-**Identical to the page.** Even the low end of the interval (+0.062) is far above 0. In Lab 2.4 the same rule
-refused a gain of 0.0006; after a real market change, 600 customers are enough evidence.
+**How to avoid the cost in production:** score the shadow asynchronously. Return the response first and score
+the shadow in a background task, or replay the prediction log offline against the challenger. Mirroring at the
+load balancer (Istio, KServe) sends a copy of the traffic to a separate shadow deployment, which takes the cost
+off the serving path entirely.
 
-## Step 4: Ship it and check
+## Step 3: Design the shadow panels
 ```
-uv run python -m churn.registry export --alias champion --out models/champion
-exported churn-classifier v3 (@champion) to models\champion
-docker compose up --build -d          (whole stack, so that Prometheus records the model version)
-api Up 6 seconds (healthy) / grafana Up / prometheus Up
-curl.exe -s localhost:8000/model  ->  {"version":3,"model_name":"churn-classifier","alias":"champion","run_id":"0609dd4d3656482293114f168417454f",...
+# 1. Share of customers on which the two models disagree, over 5 minutes (0.29 in Step 2)
+rate(churn_shadow_disagreements_total[5m]) / rate(churn_shadow_abs_diff_count[5m])
+# 2. Mean absolute difference of probability, over 5 minutes (0.23 in Step 2)
+rate(churn_shadow_abs_diff_sum[5m]) / rate(churn_shadow_abs_diff_count[5m])
 ```
+`_count` grows by one per customer scored and `_sum` by that customer's difference, so a ratio of their rates
+is a share or a mean. To show them, the API container of the stack must run with `SHADOW_MODEL_PATH` (shadow
+model copied into the image), and two panels with these queries are added to `churn-api.json`.
 
-### Exercise: rehearse the rollback (timed)
+## Step 4: The canary router
+`src/churn/router.py` and `tests/test_router.py` were copied from the page, then `ruff format` was run.
 ```
-@champion now points to version 2 (was version 3)          alias: 8.7 s
-exported churn-classifier v2 (@champion) to models\champion export: 9.1 s
-docker compose up --build -d api                            build + restart: 5.8 s
-/model answers                                              4.3 s
-{"version":2,"model_name":"churn-classif
-ROLLBACK TOTAL: 27.9 s
-@champion now points to version 3 (was version 2)
-exported churn-classifier v3 (@champion) to models\champion
-{"version":3,"model_name":"churn-classif
-FORWARD TOTAL: 25.6 s
+uv add "httpx>=0.27"            -> "httpx>=0.27" added to [project] dependencies (it was only a dev dependency)
+uv run pytest tests/test_router.py -v
+======================== 7 passed, 1 warning in 6.07s =========================
 ```
-1. **What do `alias` and `export` print?** `@champion now points to version 2 (was version 3)`, then
-   `exported churn-classifier v2 (@champion) to models\champion`, and `/model` starts with `{"version":2`. The
-   forward prints the same lines with 3 and 2 swapped. `(was version 3)` is the audit trail of the rollback.
-2. **How long did it take, and which step was the longest?** 28 s for the rollback and 26 s for the forward,
-   under a minute as the page says. On this machine, the two `uv run` registry commands (alias 8.7 s, export
-   9.1 s) took longer than the build (5.8 s). They mostly start Python and import MLflow. The build was fast
-   because every layer except the model comes from the cache. With one image tag per model version (Lab 3.3,
-   Step 7), a rollback is just a deploy of the previous tag, with no export and no build.
-3. **What did the "Model version served" panel show, and what happened to the counters?** The panel reads
-   `churn_model_info`, and its history in Prometheus goes 3 → 2 → 3:
-   ```
-   version 3: 00:27:54 ..        (deploy)
-   version 2: 00:28:44 .. 00:29:19  (rollback)
-   version 3: .. 00:29:44        (forward)
-   ```
-   The API counters restarted from 0 at each restart: after the forward, `/metrics` showed only
-   `churn_api_requests_total{endpoint="/model"} 1.0` and `{endpoint="/health"} 1.0`. `rate()` handles the reset
-   (Lab 4.1). The data, the code and the training did not change: a rollback only moves a label and redeploys.
+`7 passed`, including `test_a_failing_canary_is_hidden_from_clients_then_rolled_back`.
 
-The stack was then stopped (`docker compose down`).
-
-### Check that the problem is gone
+## Step 5: Run a 25 % canary
+Three processes: champion v2 on 8001 (`MODEL_PATH=models/legacy/model.joblib`, no shadow variables), canary v3 on
+8002 (`MODEL_PATH=models/champion/model.joblib`), and router on 8000 (`CANARY_PERCENT=25`). Checks:
+`8001 /model -> {"version":2`, `8002 /model -> {"version":3`,
+`/router -> {"percent":25,"rolled_back":false,...}`.
 ```
-uv run python -m churn.monitoring --current data/production/labeled_8.csv --model models/champion/model.joblib --out reports/drift-week8-v3.json
-tenure_months        0.021  -
-monthly_charges      0.013  -
-total_charges        0.021  -
-support_calls        0.005  -
-contract             0.010  -
-payment_method       0.013  -
-internet_service     0.005  -
-dataset drift: False (0% of features)
-roc_auc on current data: 0.8942 (offline: 0.8714) degraded: False
-RECOMMENDATION: no action needed
+uv run python -m churn.simulate --n 1000 --drift 1.0 --seed 8
+sent 1000 customers (drift=1.0); predicted churners: 405 (40.5%); actual churn rate 31.4%
+churn_router_customers_total{variant="canary"} 246.0
+churn_router_customers_total{variant="champion"} 754.0
+churn_router_predicted_churners_total{variant="canary"} 74.0
+churn_router_predicted_churners_total{variant="champion"} 331.0
 ```
-**Identical to the page** (last three lines). There is no drift on the same customers because the reference
-changed: `dvc repro` rebuilt `data/processed/train.csv` from data-v2, and `reports/metrics.json` now holds the v3
-offline score (0.8714).
+**Identical to the page.** 24.6 % of the customers went to the canary. The canary flags 74 / 246 = 30 % as
+churners and the champion 331 / 754 = 44 %, for a real churn rate of 31.4 %: the canary is much closer to reality.
 
-### Model card
-`MODEL_CARD.md` now describes version 3: the title, the model details (run `0609dd4d…`, commit `7310346`, tag
-`data-v2`, why v2 was replaced, the rollback command), the training data (data-v2, 4 000 training customers,
-churn 31.1 %), the evaluation data, the metrics (0.871 test, 0.894 on week 8 vs 0.796 for v2, the bootstrap
-interval) and a limitation from Step 5. The v2 per-slice table was removed because it was not recomputed for v3.
-
-### Exercise (automation): scheduled drift check
-File `.github/workflows/drift-check.yml`: the page's solution, a weekly job that runs
-`python -m churn.monitoring --fail-on-drift` and, when it fails (`if: failure()`), opens an issue
-`Drift detected: retraining needed` with `gh issue create`. It does not retrain directly: a human decides.
-- **What does it need access to?** Read access to the DVC remote (the reference `data/processed/train.csv`), the
-  model registry (`models/champion`) and the production data (last week's labelled customers), all through
-  secrets. It also needs `contents: read` to check out the code and `issues: write` to open the issue (least
-  privilege, with `GH_TOKEN: github.token`).
-- **Difference from the page:** I commented out the `schedule:` trigger and kept `workflow_dispatch`. Pushed
-  as is, the workflow would really run every Monday on GitHub, fail (no access to the local remote and registry,
-  as the page says) and open a new "Drift detected" issue each week. The design is unchanged and documented in
-  the file.
-
-### Save your work
+### Exercise: which model answers this customer?
 ```
+C042-000123 79
+C042-000124 23
+C000-000001 13
+```
+(The same in a second, separate process.)
+1. **At 25 %:** C042-000124 (23) and C000-000001 (13) go to the canary, C042-000123 (79) does not. **At 5 %:**
+   none of them. **At 100 %:** all three. A customer is in the canary when its bucket is below the percentage.
+2. **Do the buckets change when run again elsewhere?** No. SHA-256 of the id gives the same number in every
+   process and on every machine, so the assignment is sticky across restarts and replicas. Python's `hash()` is
+   randomised per process and would not be.
+3. **246, not 250: is the router wrong?** No. Each customer is like a roll of a 100-sided die. The standard
+   deviation of the share over 1 000 customers is √(0.25 × 0.75 / 1000) ≈ 1.4 points, and 24.6 % is well within it.
+
+## Step 6: Break the canary, automatic rollback
+Canary API (8002) stopped; champion and router left running:
+```
+uv run python -m churn.simulate --n 1500 --drift 1.0 --seed 9
+sent 1500 customers (drift=1.0); predicted churners: 636 (42.4%); actual churn rate 31.1%     (exit=0, no error)
+{"percent":0,"rolled_back":true,"reason":"canary error rate 9% over the last 22 calls","canary_error_rate":0.091,"canary_calls_watched":22}
+churn_router_calls_total{outcome="ok",variant="canary"} 20.0
+churn_router_calls_total{outcome="ok",variant="champion"} 50.0
+churn_router_calls_total{outcome="error",variant="canary"} 2.0
+churn_router_canary_percent 0.0
+churn_router_rollbacks_total 1.0
+```
+**Identical to the page.** In Step 5 the canary answered 20 calls (one per batch of 50). The first two calls of
+this step failed, and those customers were re-sent to the champion, so the client saw no error. With 2 errors in
+22 calls (9 % > 5 %, at least 20 calls watched), the guardrail set the canary to 0 % by itself. All 2 500
+customers of Steps 5 and 6 got a prediction. `churn_router_rollbacks_total` going up is what should page someone.
+
+```
+uv run pytest      -> 66 passed, 1 warning in 10.14s
 git add .
-git commit -m "Retrain and promote version 3 on post-increase data (data-v2)"
+git commit -m "Add a canary router with sticky assignment and automatic rollback"
 ```
-`git push` and `git push origin data-v2` are run once at the end of Day 4, as you asked (`git push origin main` and `git push origin --tags`, which includes `data-v2`).
 
-The rollback note for the release: "v3 replaces v2; rollback: `uv run python -m churn.registry alias champion 2`, then `make export` and `docker compose up --build -d api`". It is also in the model card.
+## Steps 7 to 10: homework (not run, as instructed)
+### Step 7: Move the canary, step by step (summary)
+Restart the canary API, then `PUT /router/canary {"percent": 5}` to resume after the rollback. The expected
+answer is `{"percent":5,"rolled_back":false,"reason":null,...}`. The router stays at 0 % after a rollback until
+a human decides. The exercise answers, from the router's code:
+- **5 → 25 keeps a customer in the canary, 25 → 5 does not.** In the canary means bucket < percent. Buckets 0–4
+  are below both values. Going down to 5 sends buckets 5–24 back to the champion, which is why rollouts only move
+  upwards.
+- **3 router replicas:** a customer still always sees the same model, because the SHA-256 bucket is the same on
+  every replica and after every restart. With `random.random() < 0.25`, the same customer would flip between
+  models from one call to the next, and the per-variant metrics would mix the same customers.
+- **A business guardrail:** the canary's predicted churn rate against the champion's on the same window, with an
+  alarm above 15 points (here 30 % vs 44 %, a 14-point gap explained by the drift and confirmed by the labels).
+  Business guardrails go to human review; technical ones (errors, latency) can act automatically.
+- **Promote after the canary, not before:** the registry alias stays on the old champion until 100 % has held
+  through a full business cycle.
 
-## Step 5 (advanced): Compare training windows
-`compare_windows.py` was copied from the page's solution, run with `uv run python compare_windows.py`, then
-moved out of the repository (a scratch script, not committed):
-```
-v1 only                new market 0.7964  old market 0.8452
-v2 only                new market 0.8936  old market 0.7277
-v1 + v2                new market 0.8781  old market 0.8011
-v2 + last 1000 of v1   new market 0.8929  old market 0.7501
-```
-**Identical to the page.**
+### Step 8: Production readiness review (summary)
+`READINESS.md` would copy the 9-row checklist and add an Evidence column. The evidence I would write from this
+repository, with "none" marking the capstone risks:
 
-**Which window for version 4, and what would change my mind?** If the business confirms the price increase is
-permanent, I would choose **v2 only**, or v2 plus the last 1 000 rows of v1 (0.893, almost the same). It is the
-best on the market we will face, and adding recent v1 rows makes the old market less bad (0.75 vs 0.73). If the
-change might be reverted (a temporary promotion, a competitor's move), **v1 + v2** loses only 0.016 on the new
-market and stays robust on the old one (0.80). A new labelled week that looks like the old market would make me
-switch to v1 + v2. The window should be a parameter in `params.yaml` (for example `data.window_months`), so that
-DVC and MLflow track it.
+| Area | Evidence available in this repo |
+|---|---|
+| Reproducibility | `uv.lock`, `dvc.lock`, tags `data-v1` / `data-v2`; `dvc repro` rebuilt v3 identically (cv 0.8763, ROC AUC 0.8714) |
+| Data | pandera contract and Pydantic `PredictRequest` (422 on `tenure_months: -5`, Lab 4.1); data versioned in DVC |
+| Quality | quality gate `min_roc_auc: 0.75` in `params.yaml`; baseline in `train`; slice tests (seniors gap < 0.10) |
+| Lineage | `/model` returns version and run id; registry tags `git_commit`, `replaced_by`; MLflow run `0609dd4d…` |
+| Delivery | `ci.yml` and `release.yml` (Lab 3.3); rollback rehearsed in 28 s (Lab 4.3); canary router with automatic rollback |
+| Operations | `monitoring/alerts.yml`: `ChurnRateShift` and `ApiDown` fired in Lab 4.1; **nobody is alerted (no Alertmanager)** |
+| Drift | `churn.monitoring` reports (Lab 4.2), retraining loop (Lab 4.3); `drift-check.yml` is a design only, **not scheduled** |
+| Documentation | `MODEL_CARD.md` v3 with intended and out-of-scope uses; **per-slice metrics not recomputed for v3** |
+| Responsibility | AI Act assessment below (Step 9), **not reviewed by a legal team** |
+
+### Step 9: Classify use cases under the AI Act (summary)
+| Scenario | Deployment and guardrails | AI Act level and governance |
+|---|---|---|
+| TelcoNova churn ranking (our case) | Canary (shadow first for a new feature set); error rate, latency, predicted-churner share, retention of called customers vs a control group | **Minimal risk** (marketing analytics, a human makes the call). GDPR applies fully: purpose, minimisation, retention, and a check that seniors are not treated less favourably |
+| TelcoNova credit check (24-month instalment plan) | Shadow against the current rules, then a canary with human review of every refusal | **High risk** (creditworthiness of natural persons). Risk management, data governance, technical documentation, decision logging, human oversight, explanations to applicants, GDPR Art. 22 safeguards (human intervention, right to contest) |
+| Recruiting start-up ranking CVs (top 10 % interviewed) | Shadow with a fairness audit per protected group before any use, human review of every rejection, monitoring of selection rates per group | **High risk** (employment). Historical hiring data often encodes discrimination; transparency to candidates; deciding not to deploy is a valid outcome |
+
+The assessment should be dated (2026-12-16), reasoned and reviewed by legal or compliance, then revisited as the regulation's guidance changes.
+
+### Step 10: Trace an LLM-style application with MLflow (summary)
+The scratch `trace_demo.py` decorates `retrieve` (`span_type="RETRIEVER"`) and `answer` with `@mlflow.trace`,
+logs to the experiment `retention-assistant` in `sqlite:///mlflow.db`, then calls `mlflow.search_traces`.
+Expected: one trace in state `OK` with its duration. In the MLflow UI (GenAI view), it shows a parent span
+`answer` with the child `retrieve`, and their inputs, outputs and durations. `mlflow.openai.autolog()` would trace
+real LLM calls (prompt, tokens, cost).
 
 ## Differences with the page (summary)
 | Item | Page | Mine | Why |
 |---|---|---|---|
-| MLflow artifact paths | n/a | repointed experiment 1 to `lab-4.3/mlruns/1` | absolute paths in the copied `mlflow.db` pointed to Lab 2.2 |
-| evaluate F1 / precision / recall / accuracy | 0.6633 / 0.6961 / 0.6334 / 0.8 | 0.7057 / 0.6775 / 0.7363 / 0.809 | threshold 0.4 merged in Lab 3.3 (the page expects this) |
-| Everything else (ROC AUC, promote, bootstrap, drift report, windows) | — | identical | — |
-| Rollback, longest step | build and restart | registry commands (≈ 9 s each) | Python and MLflow start-up on Windows; build fully cached |
-| `drift-check.yml` | `schedule` every Monday | schedule commented out, `workflow_dispatch` kept | avoids a failing run and a new issue every Monday on the real repo |
-| Commits | 2 (data v2, then retrain) | the same 2 | `data-v2` must tag the data commit |
-| `git push` in Step 4 | pushed here | pushed once at the end of Day 4 | your instruction |
+| `models/legacy/` | not mentioned | added to `.gitignore` | otherwise `git add .` commits a model binary |
+| MLflow paths | n/a | repointed to `lab-4.4/mlruns/1` | registry self-contained per lab folder |
+| Shadow latency cost | "a few milliseconds" | +10.5 ms at p50 (25.3 vs 14.8 ms) | Windows laptop about 2× slower (as in Lab 3.1) |
+| Processes | 4 terminals | background `uvicorn` processes, stopped at the end | same commands |
+| Shadow, canary, rollback, buckets | — | identical numbers | — |
+| Steps 7–10 | advanced | not run, summarised above | homework, per your instruction |
