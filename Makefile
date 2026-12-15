@@ -1,6 +1,6 @@
 # Entry points of the project. Run `make help` to list them.
 # Recipe lines MUST start with a TAB, not spaces.
-.PHONY: help install data pipeline serve mlflow-ui tune register promote export test lint format docker-build docker-run
+.PHONY: help install data pipeline serve mlflow-ui tune register promote export test lint format docker-build docker-run up down
 
 help:
 	@echo "make install  - create .venv and install the locked dependencies (uv sync --extra train)"
@@ -17,6 +17,8 @@ help:
 	@echo "make format   - fix style and formatting (ruff)"
 	@echo "make docker-build - build the serving image churn-api:local (champion model)"
 	@echo "make docker-run   - run the serving image on http://localhost:8000"
+	@echo "make up       - start API + Prometheus + Grafana"
+	@echo "make down     - stop the stack"
 
 install: ## Create the virtual environment with every dependency
 	uv sync --extra train
@@ -67,3 +69,18 @@ docker-build: ## Build the serving image with the champion model
 
 docker-run: ## Run the serving image on port 8000
 	docker run --rm -p 8000:8000 churn-api:local
+
+# logs/ must exist before the bind mount of docker-compose.yml.
+# Order-only prerequisite instead of "mkdir -p logs": on Windows, GNU Make runs recipes
+# in cmd.exe, where "mkdir -p" fails when the folder exists. Make creates logs/ only if missing.
+# Rebuild the API image if needed, run in the background. (No comment at the end of a
+# recipe line: cmd.exe would pass it to docker compose as arguments.)
+up: | logs ## Start API + Prometheus + Grafana
+	docker compose up --build -d
+
+# Stop and remove the containers (the data of logs/ stays).
+down: ## Stop the stack
+	docker compose down
+
+logs:
+	mkdir logs
