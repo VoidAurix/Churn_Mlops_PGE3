@@ -1,65 +1,55 @@
-# Lab 3.3 – Checkpoint
+# Lab 3.4 checkpoint
 
-Repository: https://github.com/VoidAurix/Churn_Mlops_PGE3 (private, free plan)
+- [x] **You know the request rate at which one container saturates, and what happens to p95 beyond it.**
+  `uvx locust -f loadtest/locustfile.py --host http://localhost:8000 --headless --users N --spawn-rate 20 --run-time 20s` against the production image (`churn-api:local`, champion v2), N = 10 → 200:
+  ```
+  Users  req/s  p50   p95   p99  (ms)
+     20   54.6   65   110   230
+     40   88.3  140   310   480   ← knee
+     80   88.9  590   810   980
+    200   86.7 2000  2400  2600
+  docker stats (80 users): churn-api 105.19% CPU, 174.4MiB
+  ```
+  One container saturates at **~88–90 req/s from ~40 users**. Beyond it throughput stays flat and p95 explodes (310 ms → 2.4 s): requests queue in front of one uvicorn process that is bound to one core by the GIL. Little's law: 200 / 86.7 − 0.3 = 2.0 s ≈ measured average 1.93 s.
 
-- [x] **The `ci` workflow is green on main, with three jobs**
+- [x] **The load test is committed.**
   ```
-  $ gh run view 49347827174 --json conclusion,jobs   (push "Add the CI/CD workflow", 751a6bb)
-  conclusion=success
-  quality success · train success · image success
-  $ gh run view 49349638119 ...                        (push of the merged PR #1, 03a57f0)
-  conclusion=success sha=03a57f098f7484782d6777a1cf2844fab62217fe
-  quality success · train success · image success
-  ```
-
-- [x] **A pull request shows the metrics and their change versus main**
-  ```
-  PR #1 https://github.com/VoidAurix/Churn_Mlops_PGE3/pull/1 (lower-threshold)
-  $ gh pr checks 1
-  image skipping · quality pass 26s · train pass 42s
-  train steps: ✓ Publish the metrics in the job summary   ✓ Compare with main (pull requests only)
-  ## Change vs main
-  | reports\metrics.json | accuracy  | 0.808  | 0.794  | -0.014  |
-  | reports\metrics.json | f1        | 0.5983 | 0.6411 | 0.0428  |
-  | reports\metrics.json | precision | 0.6976 | 0.6113 | -0.0863 |
-  | reports\metrics.json | recall    | 0.5238 | 0.674  | 0.1502  |
+  git log --oneline -- loadtest/locustfile.py
+  47dcced Add a Locust load test of the prediction API
   ```
 
-- [ ] **main is protected: a failing quality gate blocks the merge** – **NOT MET (cannot be enforced on this repo)**
+- [x] **Advanced: `kubectl rollout status deployment/churn-api` succeeds; a rollout and a rollback complete without failed requests.**
   ```
-  $ gh api -X POST repos/VoidAurix/Churn_Mlops_PGE3/rulesets --input ruleset.json
-    (default branch, pull request required, checks quality + train, non_fast_forward, enforcement active)
-  {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}
-  $ gh api -X PUT repos/VoidAurix/Churn_Mlops_PGE3/branches/main/protection ...
-  {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}
-  $ gh api repos/VoidAurix/Churn_Mlops_PGE3/rulesets          (verification)
-  {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}
+  kubectl rollout status deployment/churn-api --timeout=180s
+  deployment "churn-api" successfully rolled out
+  # rollout local → v3 under load (load pod, 240 s, 12 threads)
+  requests ok=30415 failed=0 by model version={'2': 2406, '744563d55d1843988221f8fe69a8bb25': 28009}
+  # rollback v3 → local under load
+  requests ok=38968 failed=0 by model version={'744563d55d1843988221f8fe69a8bb25': 2314, '2': 36654}
+  kubectl run check ... urlopen('http://churn-api/model')  →  {"version":2,"model_name":"churn-classifier","alias":"champion",...}
   ```
-  Private repository on a free account: decision to keep it private without Pro (see ANSWERS.md, Step 5).
-  The gate itself works. PR #2 (`min_roc_auc: 0.95`):
-  ```
-  $ gh pr checks 2
-  train fail 31s · image skipping · quality pass 27s
-  QUALITY GATE FAILED: roc_auc 0.8571 < 0.95
-  $ gh pr view 2 --json mergeable,mergeStateStatus
-  MERGEABLE UNSTABLE        ← red, but not blocked: no rule can exist on this repo
-  $ gh pr close 2 --delete-branch
-  ✓ Closed pull request #2 · ✓ Deleted branch strict-gate
-  ```
-  To complete it: GitHub Pro (Student Pack) or a public repo, then the same `gh api -X POST .../rulesets` call.
+  Met **after a fix**. The page's manifests gave `failed=107` (0.38%) on the first rollout: *Connection refused* in two ~1 s bursts, one per old pod. The cause is the race between SIGTERM and kube-proxy removing the endpoint. Adding `lifecycle.preStop.sleep: {seconds: 5}` to `k8s/deployment.yaml` brought it to 0 for both the rollout and the rollback (details in ANSWERS.md, Step 4).
 
-- [x] **The image is in GitHub Packages and runs after `docker pull`**
+- [x] **Advanced: the HPA adds replicas under load and removes them afterwards.**
   ```
-  $ gh api user/packages/container/churn_mlops_pge3/versions -q '.[0].metadata.container.tags'
-  ["03a57f098f7484782d6777a1cf2844fab62217fe","latest"]
-  $ gh auth token | docker login ghcr.io -u VoidAurix --password-stdin
-  Login Succeeded
-  $ docker pull ghcr.io/voidaurix/churn_mlops_pge3:latest ; docker run --rm -d -p 8000:8000 --name churn-ci ...
-  ghcr.io/voidaurix/churn_mlops_pge3:latest Up 6 seconds (healthy)
-  $ curl -s localhost:8000/model
-  {..."algorithm":"logistic_regression",...,"git_commit":"03a57f0","trained_at":"2026-12-14T17:36:41+00:00",...}
-  $ git log -1 --format=%h origin/main
-  03a57f0
+  kubectl get hpa churn-api   (sampled every 15 s)
+  +15s   cpu: 1%/70%     replicas 2
+  +46s   cpu: 341%/70%   replicas 4
+  +61s   cpu: 237%/70%   replicas 6
+  +470s  cpu: 1%/70%     replicas 6   (load over)
+  +777s  cpu: 1%/70%     replicas 2
+  kubectl describe hpa churn-api
+    SuccessfulRescale  New size: 4; reason: cpu resource utilization (percentage of request) above target
+    SuccessfulRescale  New size: 6; reason: cpu resource utilization (percentage of request) above target
+    SuccessfulRescale  New size: 2; reason: All metrics below target
+  load pod: requests ok=32816 failed=0
   ```
 
-Advanced step 7: `.github/workflows/release.yml` written and validated (lowercase image name and `env:` input fixes); its logic was run locally against `mlflow.db`: `exported churn-classifier v2 (@champion)` → image `churn_mlops_pge3:model-v2` serving `{"version":2,"alias":"champion"}`. It was not triggered on GitHub (no shared MLflow server).
+## Commits and clean-up
+```
+git log --oneline dbb172e..HEAD
+d4a09a6 Deploy the API on Kubernetes with probes, rolling updates and an HPA
+47dcced Add a Locust load test of the prediction API
+kind delete cluster --name churn   → Deleted nodes: ["churn-control-plane"]
+kind get clusters                  → No kind clusters found.
+```
