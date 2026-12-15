@@ -23,6 +23,8 @@ reports/*
 
 # Model exported from the registry for the serving image (rebuilt with "make export")
 models/champion/
+# Model exported by the release workflow (Lab 3.3, Step 7)
+models/release/
 # Simulated production traffic and its labels (Step 7, Day 4): generated, never committed
 data/production/
 

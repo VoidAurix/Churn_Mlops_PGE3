@@ -1,0 +1,41 @@
+# Release driven by the registry (Lab 3.3, Step 7): the model behind an alias ships,
+# not a model trained by CI. Started by hand (or by an API call after a promotion).
+# Needs a SHARED MLflow server: repository variable MLFLOW_TRACKING_URI and secret
+# MLFLOW_TRACKING_TOKEN. Not configured in this course repository (the registry is a
+# local mlflow.db), so this workflow is a design: do not run it until they exist.
+name: release
+on:
+  workflow_dispatch:
+    inputs:
+      alias: {description: "registry alias to ship", default: champion}
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: production         # required reviewers approve before the job starts
+    permissions: {contents: read, packages: write, id-token: write}   # least privilege
+    env:
+      # The shared tracking server: its address is a variable, its token a secret.
+      MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_TOKEN: ${{ secrets.MLFLOW_TRACKING_TOKEN }}
+      # The input goes through an environment variable, never pasted into the script.
+      ALIAS: ${{ inputs.alias }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen --extra train      # the registry client needs MLflow
+      # The registry decides what ships: the model behind the alias, not a CI training.
+      - run: uv run python -m churn.registry export --alias "$ALIAS" --out models/release
+      - id: version                 # read the version to tag the image with it
+        run: echo "v=$(jq -r .version models/release/metadata.json)" >> "$GITHUB_OUTPUT"
+      - name: Image name in lower case (required by the registry)
+        # github.repository is VoidAurix/Churn_Mlops_PGE3: upper case is refused by ghcr.io.
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with: {registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}"}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: MODEL_DIR=models/release   # bake the exported model into the image
+          # One image per model version: rollback = deploy the previous tag.
+          tags: ${{ env.IMAGE }}:model-v${{ steps.version.outputs.v }}
