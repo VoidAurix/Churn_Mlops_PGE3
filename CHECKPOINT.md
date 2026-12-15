@@ -1,45 +1,65 @@
-# Lab 3.2 – Checkpoint
+# Lab 3.3 – Checkpoint
 
-- [x] **`make docker-build` builds the image; `make docker-run` serves predictions identical to `make serve`**
+Repository: https://github.com/VoidAurix/Churn_Mlops_PGE3 (private, free plan)
+
+- [x] **The `ci` workflow is green on main, with three jobs**
   ```
-  $ make docker-build
-  docker build --build-arg MODEL_DIR=models/champion -t churn-api:local .
-  #21 naming to docker.io/library/churn-api:local done          (exit 0)
-  $ docker images churn-api:local
-  churn-api:local   7f845123ec21   684MB   156MB
-
-  $ make serve            (Git Bash)  + 2 POST /predict
-  {"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
-  {"model_version":"2","predictions":[{"customer_id":null,"churn_probability":0.9664,"churn":true}]}
-  $ make docker-run                   + the same 2 POST /predict
-  {"model_version":"2","predictions":[{"customer_id":"C042-000123","churn_probability":0.9495,"churn":true}]}
-  {"model_version":"2","predictions":[{"customer_id":null,"churn_probability":0.9664,"churn":true}]}
-  $ diff pred-serve.txt pred-docker.txt
-  IDENTICAL to make serve
+  $ gh run view 49347827174 --json conclusion,jobs   (push "Add the CI/CD workflow", 751a6bb)
+  conclusion=success
+  quality success · train success · image success
+  $ gh run view 49349638119 ...                        (push of the merged PR #1, 03a57f0)
+  conclusion=success sha=03a57f098f7484782d6777a1cf2844fab62217fe
+  quality success · train success · image success
   ```
 
-- [x] **The container runs as `app`, is reported healthy, and contains no training tools**
+- [x] **A pull request shows the metrics and their change versus main**
   ```
-  $ docker ps --format '{{.Image}} {{.Status}}'
-  churn-api:local Up 6 seconds (healthy)
-  $ docker exec churn whoami
-  app
-  $ docker exec churn ls -A /app
-  .venv
-  model
-  $ docker exec churn python -c "import mlflow"
-  ModuleNotFoundError: No module named 'mlflow'
+  PR #1 https://github.com/VoidAurix/Churn_Mlops_PGE3/pull/1 (lower-threshold)
+  $ gh pr checks 1
+  image skipping · quality pass 26s · train pass 42s
+  train steps: ✓ Publish the metrics in the job summary   ✓ Compare with main (pull requests only)
+  ## Change vs main
+  | reports\metrics.json | accuracy  | 0.808  | 0.794  | -0.014  |
+  | reports\metrics.json | f1        | 0.5983 | 0.6411 | 0.0428  |
+  | reports\metrics.json | precision | 0.6976 | 0.6113 | -0.0863 |
+  | reports\metrics.json | recall    | 0.5238 | 0.674  | 0.1502  |
   ```
 
-- [x] **A code change rebuilds in seconds thanks to the cache**
+- [ ] **main is protected: a failing quality gate blocks the merge** – **NOT MET (cannot be enforced on this repo)**
   ```
-  $ (edit the FastAPI title in src/churn/api.py) ; make docker-build
-  rebuild after code change: exit=0 30.0s, 8 steps CACHED
-  #12 [builder 5/8] RUN uv sync ... --no-install-project   CACHED
-  #15 [builder 7/8] COPY src ./src
-  #16 [builder 8/8] RUN --mount=type=cache,... uv sync --frozen --no-dev --no-editable   (~2.6 s)
+  $ gh api -X POST repos/VoidAurix/Churn_Mlops_PGE3/rulesets --input ruleset.json
+    (default branch, pull request required, checks quality + train, non_fast_forward, enforcement active)
+  {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}
+  $ gh api -X PUT repos/VoidAurix/Churn_Mlops_PGE3/branches/main/protection ...
+  {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}
+  $ gh api repos/VoidAurix/Churn_Mlops_PGE3/rulesets          (verification)
+  {"message":"Upgrade to GitHub Pro or make this repository public to enable this feature.","status":"403"}
   ```
-  (Step 5 with the first Dockerfile: 28.9 s, of which 18.6 s is the image export, against 66.6 s after a dependency change and 71.3 s with `COPY . .`.)
-  The edit was reverted (`git checkout -- src/churn/api.py`) and the image rebuilt.
+  Private repository on a free account: decision to keep it private without Pro (see ANSWERS.md, Step 5).
+  The gate itself works. PR #2 (`min_roc_auc: 0.95`):
+  ```
+  $ gh pr checks 2
+  train fail 31s · image skipping · quality pass 27s
+  QUALITY GATE FAILED: roc_auc 0.8571 < 0.95
+  $ gh pr view 2 --json mergeable,mergeStateStatus
+  MERGEABLE UNSTABLE        ← red, but not blocked: no rule can exist on this repo
+  $ gh pr close 2 --delete-branch
+  ✓ Closed pull request #2 · ✓ Deleted branch strict-gate
+  ```
+  To complete it: GitHub Pro (Student Pack) or a public repo, then the same `gh api -X POST .../rulesets` call.
 
-Advanced steps 7, 8, 9 done: cache mount (`Prepared 4 packages in 299ms`), pip-audit (`No known vulnerabilities found`, 33 pins), Trivy (9 HIGH in the Debian base, all `fixed` upstream, risk accepted and recorded in ANSWERS.md), SBOM SPDX-2.3 with Syft (128 packages).
+- [x] **The image is in GitHub Packages and runs after `docker pull`**
+  ```
+  $ gh api user/packages/container/churn_mlops_pge3/versions -q '.[0].metadata.container.tags'
+  ["03a57f098f7484782d6777a1cf2844fab62217fe","latest"]
+  $ gh auth token | docker login ghcr.io -u VoidAurix --password-stdin
+  Login Succeeded
+  $ docker pull ghcr.io/voidaurix/churn_mlops_pge3:latest ; docker run --rm -d -p 8000:8000 --name churn-ci ...
+  ghcr.io/voidaurix/churn_mlops_pge3:latest Up 6 seconds (healthy)
+  $ curl -s localhost:8000/model
+  {..."algorithm":"logistic_regression",...,"git_commit":"03a57f0","trained_at":"2026-12-14T17:36:41+00:00",...}
+  $ git log -1 --format=%h origin/main
+  03a57f0
+  ```
+
+Advanced step 7: `.github/workflows/release.yml` written and validated (lowercase image name and `env:` input fixes); its logic was run locally against `mlflow.db`: `exported churn-classifier v2 (@champion)` → image `churn_mlops_pge3:model-v2` serving `{"version":2,"alias":"champion"}`. It was not triggered on GitHub (no shared MLflow server).
