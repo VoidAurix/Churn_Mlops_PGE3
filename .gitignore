@@ -25,6 +25,8 @@ reports/*
 models/champion/
 # Model exported by the release workflow (Lab 3.3, Step 7)
 models/release/
+# Version 2 exported as @legacy for the shadow and canary of Lab 4.4
+models/legacy/
 # Simulated production traffic and its labels (Step 7, Day 4): generated, never committed
 data/production/
 

@@ -1,37 +1,42 @@
-# Lab 4.3 checkpoint
+# Lab 4.4 checkpoint
 
-- [x] **`uv run pytest` passes, monitoring tests included.**
+- [x] **`churn_shadow_disagreements_total` shows the disagreement between v2 and v3.**
   ```
-  59 passed, 1 warning in 9.37s
+  churn_shadow_disagreements_total 174.0
+  churn_shadow_abs_diff_count 600.0
+  churn_shadow_abs_diff_sum 137.19856306589222
+  churn_shadow_errors_total 0.0
   ```
+  174 / 600 = 29 % of the customers get a different decision; mean probability gap 0.23.
 
-- [x] **`data-v2` is tagged, pushed with Git, and its data pushed with DVC.**
+- [x] **`uv run pytest tests/test_router.py` passes, and the router is committed.**
   ```
-  git commit -am "CRM export after the price increase (data v2)"  -> 7310346
-  git tag data-v2                                                  (git tag --points-at 7310346 -> data-v2)
-  uv run dvc push                                                  -> 4 files pushed
-  uv run dvc status                                                -> Data and pipelines are up to date.
-  ```
-  The Git push of the tag runs at the end of Day 4 (`git push origin --tags`, see the final status).
-
-- [x] **Version 3 is `@champion`, promoted on recent labelled data, and served by the API (`/model` says version 3).**
-  ```
-  on data\production\labeled_8.csv: champion v2 roc_auc=0.796, challenger v3 roc_auc=0.8942
-  bootstrap: difference +0.0983, 95 % interval [+0.0624, +0.1367], P(challenger better) = 1.0
-  PROMOTED: version 3 is now @champion
-  exported churn-classifier v3 (@champion) to models\champion
-  curl.exe -s localhost:8000/model  ->  {"version":3,"model_name":"churn-classifier","alias":"champion",...
-  ```
-  Rollback rehearsed: v3 → v2 in 27.9 s, then forward to v3 in 25.6 s (`{"version":3,...` at the end).
-
-- [x] **The drift report on the week after the price increase is clean with version 3.**
-  ```
-  dataset drift: False (0% of features)
-  roc_auc on current data: 0.8942 (offline: 0.8714) degraded: False
-  RECOMMENDATION: no action needed
+  7 passed, 1 warning in 6.07s        (whole suite: 66 passed)
+  git commit -m "Add a canary router with sticky assignment and automatic rollback"
   ```
 
-- [x] **`MODEL_CARD.md` describes version 3.**
-  `# Model card: churn-classifier v3`: trained on `data-v2`, run `0609dd4d3656482293114f168417454f`, ROC AUC 0.871 (test of data-v2), 0.894 on week 8 (v2: 0.796), rollback command.
+- [x] **The 25 % canary sent about a quarter of the customers to version 3.**
+  ```
+  churn_router_customers_total{variant="canary"} 246.0
+  churn_router_customers_total{variant="champion"} 754.0
+  ```
 
-- [x] **Advanced: Step 3 (bootstrap) and Step 5 (training windows).** Outputs identical to the page; see ANSWERS.md.
+- [x] **Stopping the canary triggered the automatic rollback, without any error for the client.**
+  ```
+  sent 1500 customers (drift=1.0); predicted churners: 636 (42.4%); actual churn rate 31.1%   (exit 0)
+  {"percent":0,"rolled_back":true,"reason":"canary error rate 9% over the last 22 calls",...}
+  churn_router_calls_total{outcome="error",variant="canary"} 2.0
+  churn_router_rollbacks_total 1.0
+  ```
+
+- [ ] **Advanced: `READINESS.md` committed with evidence, AI Act levels justified.**
+  Steps 7 to 10 are homework and were not run, per the instructions for this lab. Their summary, a draft evidence
+  table for the readiness review and the AI Act classification of the three scenarios (minimal / high / high
+  risk, with reasons) are in ANSWERS.md, "Steps 7 to 10".
+
+## Day 4 checkpoint
+- [x] `make up` starts the API, Prometheus and Grafana; the dashboard shows live traffic (Lab 4.1, `docs/screenshots/lab-4.1-grafana-dashboard.png`).
+- [x] An alert fires when drifted traffic is sent (`ChurnRateShift` firing at 0.40, Lab 4.1).
+- [x] `uv run python -m churn.monitoring` produces a drift and performance report (Lab 4.2: weeks 7, 8, 9).
+- [x] The registry shows a version 3 trained on the new data (`data-v2`) and promoted on recent labelled data (`labeled_8.csv`: 0.8942 vs 0.796, Lab 4.3).
+- [x] The API serves version 3 after a rebuild (`/model` → `{"version":3`), and the drift report on recent data is clean (Lab 4.3).
