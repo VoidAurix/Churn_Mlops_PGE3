@@ -46,8 +46,11 @@ logistic_regression 0.1  -         -                 0.8239      0.8569
 
 **Q3: Same in Python:**
 ```python
-runs = mlflow.search_runs(experiment_names=["churn"], filter_string="metrics.cv_roc_auc > 0.82",
-                          order_by=["metrics.cv_roc_auc DESC"])
+runs = mlflow.search_runs(
+    experiment_names=["churn"],
+    filter_string="metrics.cv_roc_auc > 0.82",
+    order_by=["metrics.cv_roc_auc DESC"],
+)
 ```
 ```
                           run_id        params.model params.C  cv_roc_auc  test_roc_auc
