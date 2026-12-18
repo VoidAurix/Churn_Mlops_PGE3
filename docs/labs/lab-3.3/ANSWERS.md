@@ -1,6 +1,6 @@
 # Lab 3.3 – CI/CD for machine learning
 
-Repository: **https://github.com/VoidAurix/Churn_Mlops_PGE3** (private, free plan). Image: `ghcr.io/voidaurix/churn_mlops_pge3`.
+Repository: **https://github.com/VoidAurix/Churn_Mlops_PGE3** (private, free plan, during the labs; public since 2026-12-18). Image: `ghcr.io/voidaurix/churn_mlops_pge3`.
 
 ## Setup / Before you start
 Copied `lab3/lab-3.2` to `lab3/lab-3.3` (with `.git`, `mlflow.db`, `models/champion/`; without `.venv`), then `uv sync --extra train`.
@@ -95,7 +95,7 @@ The train job's steps include "Publish the metrics in the job summary ✓" and "
 Same four rows as the page: recall up, precision down, ROC AUC absent (it does not depend on the threshold).
 
 ## Step 5 – make the pipeline mandatory
-**Not possible on this repository (free account, private repo; Pro and a public repo were both declined by choice).**
+**Not possible at first (free account, private repo; Pro and a public repo were both declined by choice). Enforced since 2026-12-18, when the repo was made public: see the update at the end of this step.**
 I tried the rule the page asks for (default branch, require a pull request, required checks `quality` + `train`, block force pushes, enforcement `active`) in both forms:
 ```
 gh api -X POST repos/VoidAurix/Churn_Mlops_PGE3/rulesets --input ruleset.json
@@ -115,6 +115,17 @@ gh api repos/VoidAurix/Churn_Mlops_PGE3/rulesets   (verification: even listing i
   {"type":"non_fast_forward"}]}
 ```
 Verification would then be `gh api repos/VoidAurix/Churn_Mlops_PGE3/rulesets` and `gh api repos/VoidAurix/Churn_Mlops_PGE3/rules/branches/main`.
+
+**Update 2026-12-18: branch protection is now enforced.** For the final submission the repository was made public (`gh repo edit VoidAurix/Churn_Mlops_PGE3 --visibility public --accept-visibility-change-consequences`), and the same call with the payload above succeeded:
+```
+gh api -X POST repos/VoidAurix/Churn_Mlops_PGE3/rulesets --input ruleset.json
+{"enforcement":"active","id":29911505,"name":"protect-main"}
+gh api repos/VoidAurix/Churn_Mlops_PGE3/rulesets
+{"enforcement":"active","id":29911505,"name":"protect-main","target":"branch"}
+gh api repos/VoidAurix/Churn_Mlops_PGE3/rules/branches/main
+pull_request (ruleset 29911505) · required_status_checks: quality, train · non_fast_forward
+```
+From now on, `main` only changes through a pull request whose `quality` and `train` checks pass, and force pushes are refused. This update itself was merged through a pull request.
 
 **Exercise – `min_roc_auc: 0.95` (done anyway, "check the red train check yourself"):**
 ```
