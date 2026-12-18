@@ -29,7 +29,7 @@
   churn_router_rollbacks_total 1.0
   ```
 
-- [ ] **Advanced: `READINESS.md` committed with evidence, AI Act levels justified.**
+- [x] **Advanced: `READINESS.md` committed with evidence, AI Act levels justified.** Proof: `READINESS.md` (9 rows with evidence, 5 gaps listed, 3 scenarios classified and dated 2026-12-18).
   Steps 7 to 10 are homework and were not run, per the instructions for this lab. Their summary, a draft evidence
   table for the readiness review and the AI Act classification of the three scenarios (minimal / high / high
   risk, with reasons) are in ANSWERS.md, "Steps 7 to 10".
