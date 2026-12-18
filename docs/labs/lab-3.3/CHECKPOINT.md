@@ -1,6 +1,6 @@
 # Lab 3.3 – Checkpoint
 
-Repository: https://github.com/VoidAurix/Churn_Mlops_PGE3 (private, free plan)
+Repository: https://github.com/VoidAurix/Churn_Mlops_PGE3 (private, free plan, during the labs; public since 2026-12-18)
 
 - [x] **The `ci` workflow is green on main, with three jobs**
   ```
@@ -25,7 +25,7 @@ Repository: https://github.com/VoidAurix/Churn_Mlops_PGE3 (private, free plan)
   | reports\metrics.json | recall    | 0.5238 | 0.674  | 0.1502  |
   ```
 
-- [ ] **main is protected: a failing quality gate blocks the merge** – **NOT MET (cannot be enforced on this repo)**
+- [x] **main is protected: a failing quality gate blocks the merge** – **MET since 2026-12-18** (was not met while the repo was private; history kept below)
   ```
   $ gh api -X POST repos/VoidAurix/Churn_Mlops_PGE3/rulesets --input ruleset.json
     (default branch, pull request required, checks quality + train, non_fast_forward, enforcement active)
@@ -47,6 +47,15 @@ Repository: https://github.com/VoidAurix/Churn_Mlops_PGE3 (private, free plan)
   ✓ Closed pull request #2 · ✓ Deleted branch strict-gate
   ```
   To complete it: GitHub Pro (Student Pack) or a public repo, then the same `gh api -X POST .../rulesets` call.
+
+  **Update 2026-12-18:** the repo was made public for the final submission, and the same call now succeeds:
+  ```
+  $ gh api -X POST repos/VoidAurix/Churn_Mlops_PGE3/rulesets --input ruleset.json
+  {"enforcement":"active","id":29911505,"name":"protect-main"}
+  $ gh api repos/VoidAurix/Churn_Mlops_PGE3/rules/branches/main          (verification)
+  pull_request · required_status_checks: quality, train · non_fast_forward   (all from ruleset 29911505)
+  ```
+  A pull request with a red `quality` or `train` check can no longer be merged, and force pushes to `main` are refused.
 
 - [x] **The image is in GitHub Packages and runs after `docker pull`**
   ```
